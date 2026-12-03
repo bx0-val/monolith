@@ -6,8 +6,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    KeyPair, KeyUsagePurpose, SanType,
+    date_time_ymd, BasicConstraints, CertificateParams, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, SanType, SerialNumber,
 };
 use rustls::ServerConfig;
 
@@ -67,7 +67,7 @@ pub fn ensure_and_sign_leaf(is_service: bool, sites: &[String]) -> Result<(PathB
     let srv_crt_path = dir.join("server.crt");
     let srv_key_path = dir.join("server.key");
 
-    // 1. Load or create Root CA
+    // 1. Load or create Root CA with deterministic parameters so reloaded CA always matches ca.crt in LocalMachine\Root
     let mut ca_params = CertificateParams::default();
     let mut ca_dn = DistinguishedName::new();
     ca_dn.push(DnType::CommonName, CA_COMMON_NAME);
@@ -75,30 +75,35 @@ pub fn ensure_and_sign_leaf(is_service: bool, sites: &[String]) -> Result<(PathB
     ca_params.distinguished_name = ca_dn;
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    ca_params.serial_number = Some(SerialNumber::from(0x4d4f_4e4f_0001u64));
+    ca_params.not_before = date_time_ymd(2025, 1, 1);
+    ca_params.not_after = date_time_ymd(2035, 1, 1);
 
-    let ca_key = if ca_key_path.exists() {
-        let pem = fs::read_to_string(&ca_key_path).map_err(|e| format!("read ca.key: {}", e))?;
-        KeyPair::from_pem(&pem).map_err(|e| format!("parse ca.key: {}", e))?
+    let (ca_key, ca_cert) = if ca_key_path.exists() && ca_crt_path.exists() {
+        let key_pem =
+            fs::read_to_string(&ca_key_path).map_err(|e| format!("read ca.key: {}", e))?;
+        let kp = KeyPair::from_pem(&key_pem).map_err(|e| format!("parse ca.key: {}", e))?;
+        let cert = ca_params
+            .self_signed(&kp)
+            .map_err(|e| format!("ca reload self_signed: {}", e))?;
+        (kp, cert)
     } else {
         let kp = KeyPair::generate().map_err(|e| format!("ca keygen: {}", e))?;
+        let cert = ca_params
+            .self_signed(&kp)
+            .map_err(|e| format!("ca self_signed: {}", e))?;
+
         fs::write(&ca_key_path, kp.serialize_pem()).map_err(|e| format!("write ca.key: {}", e))?;
+        fs::write(&ca_crt_path, cert.pem()).map_err(|e| format!("write ca.crt: {}", e))?;
         if is_service {
             lock_file_to_system(&ca_key_path);
+            let _ = Command::new("certutil")
+                .args(["-delstore", "Root", CA_COMMON_NAME])
+                .output();
+            install_ca_in_windows_trust_store(&ca_crt_path);
         }
-        kp
+        (kp, cert)
     };
-
-    let ca_cert = ca_params
-        .self_signed(&ca_key)
-        .map_err(|e| format!("ca self_signed: {}", e))?;
-
-    if !ca_crt_path.exists() {
-        fs::write(&ca_crt_path, ca_cert.pem()).map_err(|e| format!("write ca.crt: {}", e))?;
-    }
-
-    if is_service {
-        install_ca_in_windows_trust_store(&ca_crt_path);
-    }
 
     // 2. Always (re)sign leaf cert for current blocked sites list
     let sans = expand_tls_sans(sites);
