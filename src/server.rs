@@ -29,6 +29,13 @@ struct AddSiteRequest {
     domain: String,
 }
 
+#[derive(Deserialize)]
+struct DraftRequest {
+    id: String,
+    values: Vec<u8>,
+    notes: Vec<u16>,
+}
+
 #[derive(Serialize)]
 struct ApiResponse {
     ok: bool,
@@ -61,6 +68,9 @@ fn write_http_response<W: Write>(
 }
 
 pub fn reload_tls_for_sites(is_service: bool, sites: &[String], tls_slot: &SharedTlsConfig) {
+    if tls::is_no_ca_mode(is_service) {
+        return;
+    }
     if let Ok(cfg) = tls::load_rustls_config(is_service, sites) {
         if let Ok(mut guard) = tls_slot.write() {
             *guard = Some(cfg);
@@ -125,6 +135,20 @@ fn handle_stream<S: Read + Write>(
                 "OK",
                 "application/json; charset=utf-8",
                 &json,
+            );
+        }
+        ("POST", "/api/draft") => {
+            let body_str = String::from_utf8_lossy(&body_buf);
+            if let Ok(payload) = serde_json::from_str::<DraftRequest>(&body_str) {
+                let mut st = state.lock().unwrap();
+                let _ = st.save_draft(&payload.id, payload.values, payload.notes);
+            }
+            write_http_response(
+                &mut stream,
+                200,
+                "OK",
+                "application/json; charset=utf-8",
+                br#"{"ok":true}"#,
             );
         }
         ("POST", "/api/sites") => {
@@ -395,21 +419,30 @@ pub fn start_all_servers(
     disable_triggered: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
 ) -> SharedTlsConfig {
+    let no_ca = tls::is_no_ca_mode(is_service);
     let initial_sites = {
         let st = state.lock().unwrap();
         st.data.blocked_sites.clone()
     };
 
-    let initial_tls = tls::load_rustls_config(is_service, &initial_sites).ok();
+    let initial_tls = if no_ca {
+        None
+    } else {
+        tls::load_rustls_config(is_service, &initial_sites).ok()
+    };
     let tls_slot: SharedTlsConfig = Arc::new(RwLock::new(initial_tls));
 
-    for (addr, use_tls) in [
+    let mut bindings: Vec<(&'static str, bool)> = vec![
         (BIND_ADDR, false),
         ("127.0.0.1:80", false),
         ("[::1]:80", false),
-        ("127.0.0.1:443", true),
-        ("[::1]:443", true),
-    ] {
+    ];
+    if !no_ca {
+        bindings.push(("127.0.0.1:443", true));
+        bindings.push(("[::1]:443", true));
+    }
+
+    for (addr, use_tls) in bindings {
         spawn_listener(
             addr,
             use_tls,

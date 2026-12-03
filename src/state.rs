@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,6 +16,12 @@ fn default_sites() -> Vec<String> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PuzzleDraft {
+    pub values: Vec<u8>,
+    pub notes: Vec<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedState {
     pub unlocked_until: u64,
     #[serde(default = "default_sites")]
@@ -22,6 +29,8 @@ pub struct PersistedState {
     pub access_classic: PuzzleChallenge,
     pub access_killer: PuzzleChallenge,
     pub disable_challenge: PuzzleChallenge,
+    #[serde(default)]
+    pub drafts: HashMap<String, PuzzleDraft>,
     pub puzzles_solved: u64,
     pub unlock_sessions: u64,
 }
@@ -51,6 +60,7 @@ pub struct PublicStateResponse {
     pub access_classic: PublicChallenge,
     pub access_killer: PublicChallenge,
     pub disable_challenge: PublicChallenge,
+    pub drafts: HashMap<String, PuzzleDraft>,
 }
 
 pub enum SolveOutcome {
@@ -140,6 +150,7 @@ impl AppState {
             access_classic: generate_diabolical_classic(false),
             access_killer: generate_killer_sudoku(),
             disable_challenge: generate_diabolical_classic(true),
+            drafts: HashMap::new(),
             puzzles_solved: 0,
             unlock_sessions: 0,
         }
@@ -181,6 +192,31 @@ impl AppState {
     pub fn relock_now(&mut self) {
         self.data.unlocked_until = 0;
         self.save();
+    }
+
+    pub fn save_draft(&mut self, id: &str, values: Vec<u8>, notes: Vec<u16>) -> Result<(), String> {
+        if values.len() != 81 || notes.len() != 81 {
+            return Err("Draft must contain 81 cells.".to_string());
+        }
+        let valid_id = id == self.data.access_classic.id
+            || id == self.data.access_killer.id
+            || id == self.data.disable_challenge.id;
+        if !valid_id {
+            return Ok(()); // ignore stale puzzle id quietly
+        }
+        self.data.drafts.insert(
+            id.to_string(),
+            PuzzleDraft { values, notes },
+        );
+        // Prune any drafts not belonging to the 3 active challenges
+        let active_ids = [
+            self.data.access_classic.id.clone(),
+            self.data.access_killer.id.clone(),
+            self.data.disable_challenge.id.clone(),
+        ];
+        self.data.drafts.retain(|k, _| active_ids.contains(k));
+        self.save();
+        Ok(())
     }
 
     /// Zero-friction ratchet: adding a site takes effect immediately.
@@ -279,6 +315,7 @@ impl AppState {
             access_classic: self.data.access_classic.to_public(),
             access_killer: self.data.access_killer.to_public(),
             disable_challenge: self.data.disable_challenge.to_public(),
+            drafts: self.data.drafts.clone(),
         }
     }
 }

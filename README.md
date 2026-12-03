@@ -64,6 +64,17 @@ Monolith compiles to a single native Rust executable (`~1.2 MB`) and enforces at
 
 ---
 
+## Security, `--no-ca` Mode & Recovery
+
+Monolith never phones home, contains zero telemetry, and generates its local Root CA uniquely per device (locked to `SYSTEM` / `root` only) purely to serve the Sudoku UI on loopback `:443`. Progress on half-solved puzzles is persisted server-side so switching tabs, domains, or browsers never loses your work.
+
+- **Don't want a local Root CA installed?** Use **`--no-ca` (block-only) mode**:
+  - Windows: `$env:MONOLITH_NO_CA='1'; irm https://raw.githubusercontent.com/bx0-val/monolith/main/install.ps1 | iex`
+  - macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/bx0-val/monolith/main/install.sh | sudo MONOLITH_NO_CA=1 sh`
+- **Full threat model & emergency OS recovery instructions:** See [SECURITY.md](SECURITY.md).
+
+---
+
 ## Clean Uninstall
 
 Open any blocked site (or `http://127.0.0.1:47391`), click **Turn off**, and solve the Final Gate Sudoku. Monolith cleanly removes all kernel firewall rules, restores `hosts`, deletes its local Root CA, and uninstalls its background service.

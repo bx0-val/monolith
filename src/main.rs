@@ -140,16 +140,22 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        "install" => match service::install_service() {
-            Ok(()) => {
-                println!("Monolith installed and kernel focus guard started.");
-                println!("UI available at http://{}", server::BIND_ADDR);
+        "install" => {
+            let no_ca = args.iter().any(|a| a == "--no-ca");
+            match service::install_service(no_ca) {
+                Ok(()) => {
+                    println!("Monolith installed and kernel focus guard started.");
+                    if no_ca {
+                        println!("Mode: --no-ca (block-only, no local Root CA installed).");
+                    }
+                    println!("UI available at http://{}", server::BIND_ADDR);
+                }
+                Err(e) => {
+                    eprintln!("Install failed: {}", e);
+                    std::process::exit(1);
+                }
             }
-            Err(e) => {
-                eprintln!("Install failed: {}", e);
-                std::process::exit(1);
-            }
-        },
+        }
         "shortcut" => {
             if let Err(e) = service::install_start_menu_shortcut() {
                 eprintln!("Shortcut failed: {}", e);

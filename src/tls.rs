@@ -13,6 +13,32 @@ use rustls::ServerConfig;
 
 pub const CA_COMMON_NAME: &str = "Monolith Local CA";
 
+fn data_root(is_service: bool) -> PathBuf {
+    if is_service {
+        #[cfg(windows)]
+        return PathBuf::from(r"C:\ProgramData\Monolith");
+        #[cfg(not(windows))]
+        return PathBuf::from("/var/lib/monolith");
+    } else {
+        std::env::temp_dir().join("monolith-dev")
+    }
+}
+
+pub fn is_no_ca_mode(is_service: bool) -> bool {
+    data_root(is_service).join("no_ca").exists()
+}
+
+pub fn set_no_ca_mode(is_service: bool, enabled: bool) {
+    let root = data_root(is_service);
+    let _ = fs::create_dir_all(&root);
+    let marker = root.join("no_ca");
+    if enabled {
+        let _ = fs::write(&marker, "1");
+    } else {
+        let _ = fs::remove_file(&marker);
+    }
+}
+
 fn tls_dir(is_service: bool) -> PathBuf {
     if is_service {
         #[cfg(windows)]
@@ -280,9 +306,15 @@ fn remove_ca_from_os_trust_store() {
 pub fn remove_local_ca() {
     remove_ca_from_os_trust_store();
     #[cfg(windows)]
-    let _ = fs::remove_dir_all(r"C:\ProgramData\Monolith\tls");
+    {
+        let _ = fs::remove_dir_all(r"C:\ProgramData\Monolith\tls");
+        let _ = fs::remove_file(r"C:\ProgramData\Monolith\no_ca");
+    }
     #[cfg(not(windows))]
-    let _ = fs::remove_dir_all("/var/lib/monolith/tls");
+    {
+        let _ = fs::remove_dir_all("/var/lib/monolith/tls");
+        let _ = fs::remove_file("/var/lib/monolith/no_ca");
+    }
 }
 
 pub fn load_rustls_config(is_service: bool, sites: &[String]) -> Result<Arc<ServerConfig>, String> {
