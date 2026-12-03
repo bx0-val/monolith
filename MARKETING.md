@@ -2,7 +2,7 @@
 
 ## Positioning
 - **Name:** Monolith
-- **One-liner:** A Windows focus enforcer that replaces distracting sites with a Diabolical Sudoku. No skip.
+- **One-liner:** A cross-platform (Windows, macOS, Linux) focus enforcer that replaces distracting sites with a Diabolical Sudoku. No skip.
 - **Core Thesis (The Ratchet):** Easy to lock, brutal to unlock. One click to install or add a site; a Tier-V Diabolical Sudoku to get 15 minutes of access, remove a site, or uninstall.
 - **Repo:** https://github.com/bx0-val/monolith
 
@@ -11,14 +11,14 @@
 ## 1. X / Twitter Launch Thread
 
 **Tweet 1 (Hook + screenshot/video of typing x.com -> turning into Monolith):**
-> I built a Windows app that takes over instagram.com and x.com with a super difficult Sudoku.
+> I built a cross-platform app (Windows, macOS, Linux) that takes over instagram.com and x.com with a super difficult Sudoku.
 >
 > No skip button. No hints.
 >
 > Solve it -> 15 minutes of access.
 > Want to turn the app off -> another Diabolical Sudoku.
 >
-> Runs as a hardened SYSTEM service with Ring-0 WFP kernel filters. Open source in Rust.
+> Enforces at the OS kernel firewall level (WFP / PF / nftables). Open source in Rust.
 >
 > https://github.com/bx0-val/monolith
 
@@ -42,8 +42,9 @@
 > 1. Classic Diabolical Sudoku (21-26 clues, singles-only puzzles are rejected by the grader)
 > 2. 0-clue Killer Sudoku (dashed sum cages, guaranteed unique solution)
 >
-> One-line Windows install:
-> `irm https://raw.githubusercontent.com/bx0-val/monolith/main/install.ps1 | iex`
+> One-line install:
+> Windows: `irm https://raw.githubusercontent.com/bx0-val/monolith/main/install.ps1 | iex`
+> macOS/Linux: `curl -fsSL https://raw.githubusercontent.com/bx0-val/monolith/main/install.sh | sudo sh`
 >
 > Star it if you need to reclaim your brain: https://github.com/bx0-val/monolith
 

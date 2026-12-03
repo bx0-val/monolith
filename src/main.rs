@@ -5,7 +5,6 @@ mod state;
 mod sudoku;
 mod tls;
 
-use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -14,34 +13,42 @@ use std::time::Instant;
 fn open_app_window() {
     let url = format!("http://{}", server::BIND_ADDR);
 
-    // Prefer Microsoft Edge or Chrome in native-feeling --app window mode
-    let browser_candidates = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ];
+    #[cfg(windows)]
+    {
+        use std::path::Path;
+        let browser_candidates = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ];
 
-    for browser in browser_candidates {
-        if Path::new(browser).exists() {
-            if Command::new(browser)
-                .args([
-                    &format!("--app={}", url),
-                    "--window-size=1080,860",
-                    "--class=Monolith",
-                ])
-                .spawn()
-                .is_ok()
+        for browser in browser_candidates {
+            if Path::new(browser).exists()
+                && Command::new(browser)
+                    .args([
+                        &format!("--app={}", url),
+                        "--window-size=1080,860",
+                        "--class=Monolith",
+                    ])
+                    .spawn()
+                    .is_ok()
             {
                 return;
             }
         }
+        let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
     }
 
-    // Fallback to default browser
-    let _ = Command::new("cmd")
-        .args(["/C", "start", "", &url])
-        .spawn();
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(&url).spawn();
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("xdg-open").arg(&url).spawn();
+    }
 }
 
 fn run_puzzle_selftest() {
@@ -81,13 +88,16 @@ fn run_puzzle_selftest() {
         disable.verify_solution(&disable.solution)
     );
 
-    // Ensure wrong solution is rejected
     let mut wrong = classic.solution.clone();
     wrong.swap(0, 1);
-    assert!(!classic.verify_solution(&wrong), "Wrong solution must be rejected!");
+    assert!(
+        !classic.verify_solution(&wrong),
+        "Wrong solution must be rejected!"
+    );
     println!("\nAll puzzle invariants verified.");
 }
 
+#[cfg(windows)]
 fn is_service_installed() -> bool {
     Command::new("sc")
         .args(["query", service::SERVICE_NAME])
@@ -96,6 +106,7 @@ fn is_service_installed() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(windows)]
 fn ensure_installed_then_open_ui() {
     if !is_service_installed() {
         if let Ok(exe) = std::env::current_exe() {
@@ -112,6 +123,11 @@ fn ensure_installed_then_open_ui() {
     open_app_window();
 }
 
+#[cfg(not(windows))]
+fn ensure_installed_then_open_ui() {
+    open_app_window();
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("launch");
@@ -120,46 +136,42 @@ fn main() {
         "launch" => ensure_installed_then_open_ui(),
         "service" => {
             if let Err(e) = service::run_windows_service() {
-                eprintln!("Service dispatch error: {}", e);
+                eprintln!("Service error: {}", e);
                 std::process::exit(1);
             }
         }
-        "install" => {
-            match service::install_service() {
-                Ok(()) => {
-                    println!("Monolith installed and Ring-0 WFP guard service started.");
-                    println!("Start Menu shortcut 'Monolith' created.");
-                    println!("UI available at http://{}", server::BIND_ADDR);
-                }
-                Err(e) => {
-                    eprintln!("Install failed: {}", e);
-                    std::process::exit(1);
-                }
+        "install" => match service::install_service() {
+            Ok(()) => {
+                println!("Monolith installed and kernel focus guard started.");
+                println!("UI available at http://{}", server::BIND_ADDR);
             }
-        }
+            Err(e) => {
+                eprintln!("Install failed: {}", e);
+                std::process::exit(1);
+            }
+        },
         "shortcut" => {
             if let Err(e) = service::install_start_menu_shortcut() {
                 eprintln!("Shortcut failed: {}", e);
                 std::process::exit(1);
             }
-            println!("Start Menu shortcut 'Monolith' installed.");
+            println!("Shortcut installed.");
         }
         "dev" => {
-            println!("Running Monolith in foreground dev mode at http://{}", server::BIND_ADDR);
+            println!(
+                "Running Monolith in foreground dev mode at http://{}",
+                server::BIND_ADDR
+            );
             let stop = Arc::new(AtomicBool::new(false));
             service::run_daemon_loop(false, stop);
         }
-        "ui" => {
-            open_app_window();
-        }
-        "test-puzzles" => {
-            run_puzzle_selftest();
-        }
+        "ui" => open_app_window(),
+        "test-puzzles" => run_puzzle_selftest(),
         _ => {
-            println!("MONOLITH — Ring-0 Sudoku Focus Gate");
+            println!("Monolith — Cross-Platform Kernel Sudoku Focus Gate");
             println!("Usage:");
-            println!("  monolith install       Install & start hardened SYSTEM service (requires Admin)");
-            println!("  monolith ui            Open the Monolith desktop window");
+            println!("  monolith install       Install & start hardened root/SYSTEM guard daemon");
+            println!("  monolith ui            Open the Monolith window");
             println!("  monolith dev           Run foreground daemon for testing");
             println!("  monolith test-puzzles  Benchmark and verify Diabolical & Killer Sudoku engine");
         }

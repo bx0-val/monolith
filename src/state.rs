@@ -106,7 +106,10 @@ pub fn normalize_domain(raw: &str) -> Result<String, String> {
 impl AppState {
     pub fn load_or_init(is_service: bool) -> Self {
         let state_path = if is_service {
+            #[cfg(windows)]
             let dir = PathBuf::from(r"C:\ProgramData\Monolith");
+            #[cfg(not(windows))]
+            let dir = PathBuf::from("/var/lib/monolith");
             let _ = fs::create_dir_all(&dir);
             dir.join("state.json")
         } else {
@@ -145,6 +148,11 @@ impl AppState {
     pub fn save(&self) {
         if let Ok(json) = serde_json::to_string_pretty(&self.data) {
             let _ = fs::write(&self.state_path, json);
+            #[cfg(unix)]
+            if self.is_service {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&self.state_path, fs::Permissions::from_mode(0o600));
+            }
         }
     }
 

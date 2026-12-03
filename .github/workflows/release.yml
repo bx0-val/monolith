@@ -9,17 +9,49 @@ permissions:
   contents: write
 
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: monolith.exe
+            asset: monolith.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bin: monolith
+            asset: monolith-macos-arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            bin: monolith
+            asset: monolith-macos-x86_64
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin: monolith
+            asset: monolith-linux-x86_64
+
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --target ${{ matrix.target }}
+
       - name: Run puzzle engine self-test
-        run: .\target\release\monolith.exe test-puzzles
+        run: ./target/${{ matrix.target }}/release/${{ matrix.bin }} test-puzzles
+
+      - name: Prepare release asset
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}"
+
       - name: Upload GitHub Release asset
         uses: softprops/action-gh-release@v2
         with:
-          files: target/release/monolith.exe
+          files: dist/${{ matrix.asset }}
           generate_release_notes: true
