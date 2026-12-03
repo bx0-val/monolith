@@ -28,7 +28,7 @@ fn open_app_window() {
                 && Command::new(browser)
                     .args([
                         &format!("--app={}", url),
-                        "--window-size=1080,860",
+                        "--window-size=640,480",
                         "--class=Monolith",
                     ])
                     .spawn()

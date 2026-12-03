@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Monolith</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' fill='%23F6F3EC' stroke='%230D0D0C' stroke-width='4'/%3E%3Crect x='41.3' y='22.7' width='18.7' height='18.7' fill='%231052D6'/%3E%3Cpath d='M22.7 4V60M41.3 4V60M4 22.7H60M4 41.3H60' stroke='%230D0D0C' stroke-width='2.5'/%3E%3C/svg%3E" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='3' y='3' width='58' height='58' fill='%23F6F3EC' stroke='%230D0D0C' stroke-width='3'/%3E%3Cpath d='M22.3 3V61M41.7 3V61M3 22.3H61M3 41.7H61' stroke='%230D0D0C' stroke-width='1.5' stroke-opacity='0.55'/%3E%3Ctext x='12.5' y='17.5' font-family='Georgia,serif' font-size='13' fill='%230D0D0C' text-anchor='middle'%3E9%3C/text%3E%3Ctext x='32' y='37' font-family='Georgia,serif' font-size='14' font-weight='600' fill='%231052D6' text-anchor='middle'%3E1%3C/text%3E%3C/svg%3E" />
 <style>
   :root {
     --bg: #F6F3EC;
@@ -565,6 +565,9 @@
   if (isInterceptedSite) {
     document.getElementById('siteHost').textContent = host;
     document.title = `Monolith · ${host}`;
+    // Pure Sudoku gate on blocked sites: no site management or disable tabs here
+    document.getElementById('navSites').style.display = 'none';
+    document.getElementById('navDisable').style.display = 'none';
   } else {
     // Desktop management app defaults directly to Sites (no unlock challenges until targeting a site)
     document.getElementById('navClassic').style.display = 'none';
@@ -674,6 +677,9 @@
     } else if (view === 'remove_site' && removeDomain) {
       btn.textContent = `Remove ${removeDomain}`;
       btn.classList.add('danger');
+    } else if (view === 'access_killer') {
+      btn.textContent = 'Unlock for 30 min';
+      btn.classList.remove('danger');
     } else {
       btn.textContent = 'Unlock for 15 min';
       btn.classList.remove('danger');
@@ -989,10 +995,10 @@
           await fetchState();
           switchView('sites');
         } else if (isInterceptedSite) {
-          setFeedback(`Unlocked for 15 minutes. Opening ${host}...`, 'ok');
+          setFeedback(`${data.message} Opening ${host}...`, 'ok');
           setTimeout(() => window.location.reload(), 1000);
         } else {
-          setFeedback('Unlocked for 15 minutes.', 'ok');
+          setFeedback(data.message, 'ok');
           await fetchState();
         }
       } else {

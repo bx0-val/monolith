@@ -9,7 +9,8 @@ use crate::sudoku::{
     generate_diabolical_classic, generate_killer_sudoku, PublicChallenge, PuzzleChallenge,
 };
 
-pub const UNLOCK_DURATION_SECS: u64 = 15 * 60; // 15 minutes
+pub const CLASSIC_UNLOCK_SECS: u64 = 15 * 60; // 15 minutes
+pub const KILLER_UNLOCK_SECS: u64 = 30 * 60;  // 30 minutes
 
 fn default_sites() -> Vec<String> {
     vec!["instagram.com".to_string(), "x.com".to_string()]
@@ -65,7 +66,7 @@ pub struct PublicStateResponse {
 }
 
 pub enum SolveOutcome {
-    UnlockedAccess,
+    UnlockedAccess(u64), // unlocked duration in minutes
     RemovedSite(String),
     DisabledUtility,
 }
@@ -243,24 +244,24 @@ impl AppState {
         match target {
             "access_classic" => {
                 if self.data.access_classic.verify_solution(grid) {
-                    self.data.unlocked_until = now_unix() + UNLOCK_DURATION_SECS;
+                    self.data.unlocked_until = now_unix() + CLASSIC_UNLOCK_SECS;
                     self.data.puzzles_solved += 1;
                     self.data.unlock_sessions += 1;
                     self.data.access_classic = generate_diabolical_classic(false);
                     self.save();
-                    Ok(SolveOutcome::UnlockedAccess)
+                    Ok(SolveOutcome::UnlockedAccess(15))
                 } else {
                     Err("Solution is invalid. Check every row, column, and 3×3 box.".to_string())
                 }
             }
             "access_killer" => {
                 if self.data.access_killer.verify_solution(grid) {
-                    self.data.unlocked_until = now_unix() + UNLOCK_DURATION_SECS;
+                    self.data.unlocked_until = now_unix() + KILLER_UNLOCK_SECS;
                     self.data.puzzles_solved += 1;
                     self.data.unlock_sessions += 1;
                     self.data.access_killer = generate_killer_sudoku();
                     self.save();
-                    Ok(SolveOutcome::UnlockedAccess)
+                    Ok(SolveOutcome::UnlockedAccess(30))
                 } else {
                     Err("Solution violates Sudoku or cage sum rules.".to_string())
                 }
@@ -303,7 +304,7 @@ impl AppState {
         PublicStateResponse {
             locked: rem == 0,
             remaining_seconds: rem,
-            unlock_duration_seconds: UNLOCK_DURATION_SECS,
+            unlock_duration_seconds: CLASSIC_UNLOCK_SECS,
             is_service: self.is_service,
             no_ca: crate::tls::is_no_ca_mode(self.is_service),
             wfp_active: self.enforcement.wfp_active,
@@ -344,19 +345,21 @@ mod tests {
         let old_classic_id = st.data.access_classic.id.clone();
         let classic_sol = st.data.access_classic.solution.clone();
         let res = st.submit_solution("access_classic", &classic_sol, None);
-        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess)));
+        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(15))));
         assert!(!st.check_timer_and_lock_state());
-        assert!(st.remaining_seconds() >= UNLOCK_DURATION_SECS - 2);
+        assert!(st.remaining_seconds() >= CLASSIC_UNLOCK_SECS - 2);
+        assert!(st.remaining_seconds() <= CLASSIC_UNLOCK_SECS);
         assert_ne!(st.data.access_classic.id, old_classic_id);
 
-        // 2. Relock + Solve Killer -> unlocks again and rotates puzzle
+        // 2. Relock + Solve Killer -> unlocks for 30 minutes and rotates puzzle
         st.relock_now();
         assert!(st.check_timer_and_lock_state());
         let old_killer_id = st.data.access_killer.id.clone();
         let killer_sol = st.data.access_killer.solution.clone();
         let res = st.submit_solution("access_killer", &killer_sol, None);
-        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess)));
+        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(30))));
         assert!(!st.check_timer_and_lock_state());
+        assert!(st.remaining_seconds() >= KILLER_UNLOCK_SECS - 2);
         assert_ne!(st.data.access_killer.id, old_killer_id);
 
         // 3. Add site (instant) + Remove site (requires Disable Sudoku)

@@ -15,20 +15,20 @@
 >
 > No skip button. No hints.
 >
-> Solve it -> 15 minutes of access.
-> Want to turn the app off -> another Diabolical Sudoku.
+> Classic Diabolical -> 15 min of access.
+> 0-clue Killer Sudoku -> 30 min of access.
+> Want to turn it off -> another Diabolical Sudoku.
 >
 > Enforces at the OS kernel firewall level (WFP / PF / nftables). Open source in Rust.
 >
 > https://github.com/bx0-val/monolith
 
-**Tweet 2 (The Ratchet insight):**
-> Every site blocker I tried had the same flaw: if it's easy to set up, it's just as easy to disable when you're tired at 11pm.
+**Tweet 2 (Psychology / Attention Economics + The Ratchet):**
+> Social feeds are engineered to hijack System 1—zero friction between impulse and cheap dopamine.
 >
-> So I built Monolith as a ratchet:
-> - Adding a site (reddit, tiktok, youtube) = 1 click, instant.
-> - Removing a site or uninstalling = solve a Tier-V Sudoku.
-> - `sc stop MonolithGuard` = Access Denied.
+> A 23-clue Diabolical Sudoku forces a hard metabolic handoff to System 2 (prefrontal cortex). Half the time you realize you didn't even want to scroll and close the tab.
+>
+> And it works like a ratchet: 1 click to lock a site, a Tier-V Sudoku to unlock, remove a site, or turn it off.
 
 **Tweet 3 (Technical flex that devs love):**
 > Under the hood it's a single ~1.2 MB Rust binary:
