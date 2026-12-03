@@ -6,7 +6,7 @@
 
 **A cross-platform, system-wide focus enforcer for Windows, macOS, and Linux that takes over distracting sites with a Diabolical Sudoku. No skip. No hints.**
 
-Want 15 minutes on Instagram or X? Solve a Tier-V Classic Sudoku. Want 30 minutes? Solve a 0-clue Killer Sudoku. Want to remove a site or turn Monolith off? Solve another one.
+Want 10 minutes on Instagram or X? Solve a puzzle at your current rank. Want 20 minutes? Beat a **Stretch** puzzle one tier above you to rank up. Want 30 minutes? Solve a 0-clue **Killer Sudoku**. Stuck? Click **Hint** to learn the exact human technique you're missing—never a raw answer dump.
 
 ---
 

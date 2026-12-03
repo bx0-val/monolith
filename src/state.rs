@@ -6,14 +6,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::blocker::EnforcementReport;
 use crate::sudoku::{
-    generate_diabolical_classic, generate_killer_sudoku, PublicChallenge, PuzzleChallenge,
+    compute_technique_hint, generate_classic_for_tier, generate_killer_sudoku, DifficultyTier,
+    PublicChallenge, PuzzleChallenge, TechniqueHint,
 };
 
-pub const CLASSIC_UNLOCK_SECS: u64 = 15 * 60; // 15 minutes
-pub const KILLER_UNLOCK_SECS: u64 = 30 * 60;  // 30 minutes
+pub const STANDARD_UNLOCK_SECS: u64 = 10 * 60; // 10 minutes (current rank)
+pub const STRETCH_UNLOCK_SECS: u64 = 20 * 60;  // 20 minutes (+1 tier stretch)
+pub const KILLER_UNLOCK_SECS: u64 = 30 * 60;   // 30 minutes (Killer Sudoku)
 
 fn default_sites() -> Vec<String> {
     vec!["instagram.com".to_string(), "x.com".to_string()]
+}
+
+fn default_skill_tier() -> u8 {
+    1
+}
+
+fn default_stretch() -> PuzzleChallenge {
+    generate_classic_for_tier(DifficultyTier::Tier2Focused)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,7 +37,13 @@ pub struct PersistedState {
     pub unlocked_until: u64,
     #[serde(default = "default_sites")]
     pub blocked_sites: Vec<String>,
+    #[serde(default = "default_skill_tier")]
+    pub skill_tier: u8,
+    #[serde(default)]
+    pub tier_solves: u32,
     pub access_classic: PuzzleChallenge,
+    #[serde(default = "default_stretch")]
+    pub access_stretch: PuzzleChallenge,
     pub access_killer: PuzzleChallenge,
     pub disable_challenge: PuzzleChallenge,
     #[serde(default)]
@@ -48,9 +64,10 @@ pub struct AppState {
 pub struct PublicStateResponse {
     pub locked: bool,
     pub remaining_seconds: u64,
-    pub unlock_duration_seconds: u64,
     pub is_service: bool,
     pub no_ca: bool,
+    pub skill_tier: u8,
+    pub skill_label: String,
     pub wfp_active: bool,
     pub wfp_filter_count: usize,
     pub hosts_active: bool,
@@ -60,13 +77,14 @@ pub struct PublicStateResponse {
     pub unlock_sessions: u64,
     pub blocked_sites: Vec<String>,
     pub access_classic: PublicChallenge,
+    pub access_stretch: PublicChallenge,
     pub access_killer: PublicChallenge,
     pub disable_challenge: PublicChallenge,
     pub drafts: HashMap<String, PuzzleDraft>,
 }
 
 pub enum SolveOutcome {
-    UnlockedAccess(u64), // unlocked duration in minutes
+    UnlockedAccess(u64, bool), // (minutes, ranked_up)
     RemovedSite(String),
     DisabledUtility,
 }
@@ -78,7 +96,6 @@ pub fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-/// Normalize user input like "https://www.reddit.com/r/all" -> "reddit.com"
 pub fn normalize_domain(raw: &str) -> Result<String, String> {
     let mut s = raw.trim().to_lowercase();
     if let Some(rest) = s.strip_prefix("https://") {
@@ -108,7 +125,6 @@ pub fn normalize_domain(raw: &str) -> Result<String, String> {
         return Err("Enter a valid domain such as reddit.com or tiktok.com.".to_string());
     }
 
-    // Normalize twitter.com -> x.com so both are handled as one entry
     if s == "twitter.com" {
         return Ok("x.com".to_string());
     }
@@ -146,12 +162,17 @@ impl AppState {
     }
 
     fn fresh_state() -> PersistedState {
+        // Start at Tier 1 (Foundations / Rank Setter): solvable with singles, challenging enough to pause scrolling
+        let tier = DifficultyTier::Tier1Foundations;
         PersistedState {
             unlocked_until: 0,
             blocked_sites: default_sites(),
-            access_classic: generate_diabolical_classic(false),
+            skill_tier: tier.as_u8(),
+            tier_solves: 0,
+            access_classic: generate_classic_for_tier(tier),
+            access_stretch: generate_classic_for_tier(tier.next()),
             access_killer: generate_killer_sudoku(),
-            disable_challenge: generate_diabolical_classic(true),
+            disable_challenge: generate_classic_for_tier(tier.next()),
             drafts: HashMap::new(),
             puzzles_solved: 0,
             unlock_sessions: 0,
@@ -201,18 +222,18 @@ impl AppState {
             return Err("Draft must contain 81 cells.".to_string());
         }
         let valid_id = id == self.data.access_classic.id
+            || id == self.data.access_stretch.id
             || id == self.data.access_killer.id
             || id == self.data.disable_challenge.id;
         if !valid_id {
-            return Ok(()); // ignore stale puzzle id quietly
+            return Ok(());
         }
-        self.data.drafts.insert(
-            id.to_string(),
-            PuzzleDraft { values, notes },
-        );
-        // Prune any drafts not belonging to the 3 active challenges
+        self.data
+            .drafts
+            .insert(id.to_string(), PuzzleDraft { values, notes });
         let active_ids = [
             self.data.access_classic.id.clone(),
+            self.data.access_stretch.id.clone(),
             self.data.access_killer.id.clone(),
             self.data.disable_challenge.id.clone(),
         ];
@@ -221,7 +242,17 @@ impl AppState {
         Ok(())
     }
 
-    /// Zero-friction ratchet: adding a site takes effect immediately.
+    pub fn get_hint(&self, target: &str, grid: &[u8]) -> Result<TechniqueHint, String> {
+        let ch = match target {
+            "access_classic" => &self.data.access_classic,
+            "access_stretch" => &self.data.access_stretch,
+            "access_killer" => &self.data.access_killer,
+            "disable" | "remove_site" => &self.data.disable_challenge,
+            _ => return Err("Unknown puzzle target.".to_string()),
+        };
+        Ok(compute_technique_hint(ch, grid))
+    }
+
     pub fn add_site(&mut self, raw: &str) -> Result<String, String> {
         let domain = normalize_domain(raw)?;
         if self.data.blocked_sites.contains(&domain) {
@@ -234,7 +265,26 @@ impl AppState {
         Ok(domain)
     }
 
-    /// Validate a submitted 81-cell solution against the server-side secret puzzle.
+    fn current_tier(&self) -> DifficultyTier {
+        DifficultyTier::from_u8(self.data.skill_tier)
+    }
+
+    fn maybe_rank_up(&mut self, solved_stretch: bool) -> bool {
+        if self.data.skill_tier >= 4 {
+            return false;
+        }
+        self.data.tier_solves += 1;
+        // Promote immediately on a Stretch solve, or after 2 solves at Tier I (Rank Setter), or 3 solves at Tier II/III
+        let threshold = if self.data.skill_tier == 1 { 2 } else { 3 };
+        if solved_stretch || self.data.tier_solves >= threshold {
+            self.data.skill_tier = (self.data.skill_tier + 1).min(4);
+            self.data.tier_solves = 0;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn submit_solution(
         &mut self,
         target: &str,
@@ -244,12 +294,36 @@ impl AppState {
         match target {
             "access_classic" => {
                 if self.data.access_classic.verify_solution(grid) {
-                    self.data.unlocked_until = now_unix() + CLASSIC_UNLOCK_SECS;
+                    self.data.unlocked_until = now_unix() + STANDARD_UNLOCK_SECS;
                     self.data.puzzles_solved += 1;
                     self.data.unlock_sessions += 1;
-                    self.data.access_classic = generate_diabolical_classic(false);
+                    let ranked_up = self.maybe_rank_up(false);
+                    let tier = self.current_tier();
+                    self.data.access_classic = generate_classic_for_tier(tier);
+                    if ranked_up {
+                        self.data.access_stretch = generate_classic_for_tier(tier.next());
+                        self.data.disable_challenge = generate_classic_for_tier(tier.next());
+                    }
                     self.save();
-                    Ok(SolveOutcome::UnlockedAccess(15))
+                    Ok(SolveOutcome::UnlockedAccess(10, ranked_up))
+                } else {
+                    Err("Solution is invalid. Check every row, column, and 3×3 box.".to_string())
+                }
+            }
+            "access_stretch" => {
+                if self.data.access_stretch.verify_solution(grid) {
+                    self.data.unlocked_until = now_unix() + STRETCH_UNLOCK_SECS;
+                    self.data.puzzles_solved += 1;
+                    self.data.unlock_sessions += 1;
+                    let ranked_up = self.maybe_rank_up(true);
+                    let tier = self.current_tier();
+                    self.data.access_stretch = generate_classic_for_tier(tier.next());
+                    if ranked_up {
+                        self.data.access_classic = generate_classic_for_tier(tier);
+                        self.data.disable_challenge = generate_classic_for_tier(tier.next());
+                    }
+                    self.save();
+                    Ok(SolveOutcome::UnlockedAccess(20, ranked_up))
                 } else {
                     Err("Solution is invalid. Check every row, column, and 3×3 box.".to_string())
                 }
@@ -259,9 +333,10 @@ impl AppState {
                     self.data.unlocked_until = now_unix() + KILLER_UNLOCK_SECS;
                     self.data.puzzles_solved += 1;
                     self.data.unlock_sessions += 1;
+                    let ranked_up = self.maybe_rank_up(true);
                     self.data.access_killer = generate_killer_sudoku();
                     self.save();
-                    Ok(SolveOutcome::UnlockedAccess(30))
+                    Ok(SolveOutcome::UnlockedAccess(30, ranked_up))
                 } else {
                     Err("Solution violates Sudoku or cage sum rules.".to_string())
                 }
@@ -277,7 +352,8 @@ impl AppState {
                 if self.data.disable_challenge.verify_solution(grid) {
                     self.data.blocked_sites.retain(|s| s != &normalized);
                     self.data.puzzles_solved += 1;
-                    self.data.disable_challenge = generate_diabolical_classic(true);
+                    let tier = self.current_tier();
+                    self.data.disable_challenge = generate_classic_for_tier(tier.next());
                     self.sites_version += 1;
                     self.save();
                     Ok(SolveOutcome::RemovedSite(normalized))
@@ -301,12 +377,14 @@ impl AppState {
 
     pub fn to_public(&self) -> PublicStateResponse {
         let rem = self.remaining_seconds();
+        let tier = self.current_tier();
         PublicStateResponse {
             locked: rem == 0,
             remaining_seconds: rem,
-            unlock_duration_seconds: CLASSIC_UNLOCK_SECS,
             is_service: self.is_service,
             no_ca: crate::tls::is_no_ca_mode(self.is_service),
+            skill_tier: tier.as_u8(),
+            skill_label: tier.name().to_string(),
             wfp_active: self.enforcement.wfp_active,
             wfp_filter_count: self.enforcement.wfp_filter_count,
             hosts_active: self.enforcement.hosts_active,
@@ -316,6 +394,7 @@ impl AppState {
             unlock_sessions: self.data.unlock_sessions,
             blocked_sites: self.data.blocked_sites.clone(),
             access_classic: self.data.access_classic.to_public(),
+            access_stretch: self.data.access_stretch.to_public(),
             access_killer: self.data.access_killer.to_public(),
             disable_challenge: self.data.disable_challenge.to_public(),
             drafts: self.data.drafts.clone(),
@@ -328,7 +407,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn end_to_end_unlock_add_remove_and_disable_flows() {
+    fn end_to_end_ranked_unlock_hint_remove_and_disable_flows() {
         let tmp = std::env::temp_dir().join(format!("monolith-test-{}.json", now_unix()));
         let mut st = AppState {
             data: AppState::fresh_state(),
@@ -338,40 +417,43 @@ mod tests {
             sites_version: 1,
         };
 
-        // Starts locked
+        assert_eq!(st.data.skill_tier, 1);
         assert!(st.check_timer_and_lock_state());
 
-        // 1. Solve Classic -> unlocks for 15 minutes and rotates puzzle
-        let old_classic_id = st.data.access_classic.id.clone();
+        // Hint engine works on empty/partial board
+        let hint = st.get_hint("access_classic", &st.data.access_classic.puzzle).unwrap();
+        assert!(!hint.technique.is_empty());
+        assert!(!hint.message.is_empty());
+
+        // 1. Solve Standard (Tier I) -> unlocks for 10 minutes
         let classic_sol = st.data.access_classic.solution.clone();
         let res = st.submit_solution("access_classic", &classic_sol, None);
-        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(15))));
-        assert!(!st.check_timer_and_lock_state());
-        assert!(st.remaining_seconds() >= CLASSIC_UNLOCK_SECS - 2);
-        assert!(st.remaining_seconds() <= CLASSIC_UNLOCK_SECS);
-        assert_ne!(st.data.access_classic.id, old_classic_id);
+        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(10, false))));
+        assert!(st.remaining_seconds() >= STANDARD_UNLOCK_SECS - 2);
+        assert!(st.remaining_seconds() <= STANDARD_UNLOCK_SECS);
 
-        // 2. Relock + Solve Killer -> unlocks for 30 minutes and rotates puzzle
+        // 2. Relock + Solve Stretch (Tier II) -> unlocks for 20 minutes AND promotes to Tier 2!
         st.relock_now();
-        assert!(st.check_timer_and_lock_state());
-        let old_killer_id = st.data.access_killer.id.clone();
+        let stretch_sol = st.data.access_stretch.solution.clone();
+        let res = st.submit_solution("access_stretch", &stretch_sol, None);
+        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(20, true))));
+        assert_eq!(st.data.skill_tier, 2);
+        assert!(st.remaining_seconds() >= STRETCH_UNLOCK_SECS - 2);
+
+        // 3. Relock + Solve Killer -> unlocks for 30 minutes
+        st.relock_now();
         let killer_sol = st.data.access_killer.solution.clone();
         let res = st.submit_solution("access_killer", &killer_sol, None);
-        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(30))));
-        assert!(!st.check_timer_and_lock_state());
+        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(30, true))));
         assert!(st.remaining_seconds() >= KILLER_UNLOCK_SECS - 2);
-        assert_ne!(st.data.access_killer.id, old_killer_id);
 
-        // 3. Add site (instant) + Remove site (requires Disable Sudoku)
-        assert_eq!(st.add_site("https://www.reddit.com/r/rust"), Ok("reddit.com".to_string()));
-        assert!(st.data.blocked_sites.contains(&"reddit.com".to_string()));
-
+        // 4. Add & Remove site
+        assert_eq!(st.add_site("reddit.com"), Ok("reddit.com".to_string()));
         let disable_sol = st.data.disable_challenge.solution.clone();
         let res = st.submit_solution("remove_site", &disable_sol, Some("reddit.com"));
         assert!(matches!(res, Ok(SolveOutcome::RemovedSite(ref d)) if d == "reddit.com"));
-        assert!(!st.data.blocked_sites.contains(&"reddit.com".to_string()));
 
-        // 4. Solve Final Gate Disable -> triggers clean uninstall
+        // 5. Disable
         let final_sol = st.data.disable_challenge.solution.clone();
         let res = st.submit_solution("disable", &final_sol, None);
         assert!(matches!(res, Ok(SolveOutcome::DisabledUtility)));

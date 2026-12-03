@@ -37,6 +37,12 @@ struct DraftRequest {
     notes: Vec<u16>,
 }
 
+#[derive(Deserialize)]
+struct HintRequest {
+    target: String,
+    grid: Vec<u8>,
+}
+
 #[derive(Serialize)]
 struct ApiResponse {
     ok: bool,
@@ -137,6 +143,53 @@ fn handle_stream<S: Read + Write>(
                 "application/json; charset=utf-8",
                 &json,
             );
+        }
+        ("POST", "/api/hint") => {
+            let body_str = String::from_utf8_lossy(&body_buf);
+            match serde_json::from_str::<HintRequest>(&body_str) {
+                Ok(payload) => {
+                    let res = {
+                        let st = state.lock().unwrap();
+                        st.get_hint(&payload.target, &payload.grid)
+                    };
+                    match res {
+                        Ok(hint) => {
+                            let json = serde_json::to_vec(&hint).unwrap_or_else(|_| b"{}".to_vec());
+                            write_http_response(
+                                &mut stream,
+                                200,
+                                "OK",
+                                "application/json; charset=utf-8",
+                                &json,
+                            );
+                        }
+                        Err(msg) => {
+                            let resp = serde_json::to_vec(&ApiResponse {
+                                ok: false,
+                                message: msg,
+                                disabled: false,
+                            })
+                            .unwrap();
+                            write_http_response(
+                                &mut stream,
+                                400,
+                                "Bad Request",
+                                "application/json; charset=utf-8",
+                                &resp,
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
+                    write_http_response(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        "application/json; charset=utf-8",
+                        br#"{"ok":false,"message":"Invalid hint request."}"#,
+                    );
+                }
+            }
         }
         ("POST", "/api/draft") => {
             let body_str = String::from_utf8_lossy(&body_buf);
@@ -272,15 +325,20 @@ fn handle_stream<S: Read + Write>(
                                 &resp,
                             );
                         }
-                        Ok(SolveOutcome::UnlockedAccess(mins)) => {
+                        Ok(SolveOutcome::UnlockedAccess(mins, ranked_up)) => {
                             let report = blocker::apply_unlock();
                             {
                                 let mut st = state.lock().unwrap();
                                 st.update_enforcement(report);
                             }
+                            let msg = if ranked_up {
+                                format!("Rank up! Unlocked for {} minutes.", mins)
+                            } else {
+                                format!("Unlocked for {} minutes.", mins)
+                            };
                             let resp = serde_json::to_vec(&ApiResponse {
                                 ok: true,
-                                message: format!("Unlocked for {} minutes.", mins),
+                                message: msg,
                                 disabled: false,
                             })
                             .unwrap();
