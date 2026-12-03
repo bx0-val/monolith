@@ -272,7 +272,7 @@ fn handle_stream<S: Read + Write>(
                                 &resp,
                             );
                         }
-                        Ok(SolveOutcome::UnlockedAccess) => {
+                        Ok(SolveOutcome::UnlockedAccess(mins)) => {
                             let report = blocker::apply_unlock();
                             {
                                 let mut st = state.lock().unwrap();
@@ -280,7 +280,7 @@ fn handle_stream<S: Read + Write>(
                             }
                             let resp = serde_json::to_vec(&ApiResponse {
                                 ok: true,
-                                message: "Unlocked for 15 minutes.".to_string(),
+                                message: format!("Unlocked for {} minutes.", mins),
                                 disabled: false,
                             })
                             .unwrap();

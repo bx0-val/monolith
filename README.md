@@ -6,18 +6,23 @@
 
 **A cross-platform, system-wide focus enforcer for Windows, macOS, and Linux that takes over distracting sites with a Diabolical Sudoku. No skip. No hints.**
 
-Want 15 minutes on Instagram or X? Solve a Tier-V Classic Sudoku or a 0-clue Killer Sudoku. Want to remove a site or turn Monolith off? Solve another one.
+Want 15 minutes on Instagram or X? Solve a Tier-V Classic Sudoku. Want 30 minutes? Solve a 0-clue Killer Sudoku. Want to remove a site or turn Monolith off? Solve another one.
 
 ---
 
-## The Ratchet Principle
+## Philosophy: Friction, Attention Economics & System 2
 
-Most site blockers fail for one reason: if they are easy to set up, they are just as easy to disable when your willpower drops at 11 PM.
+Modern feeds are not competing with your willpower—they are engineered to bypass it. Billions of dollars in behavioral optimization exist to compress the distance between an unconscious impulse and a variable-ratio reward down to milliseconds. That loop runs entirely in **System 1** (fast, automatic, limbic habit).
 
-Monolith splits the friction in two:
+Willpower is a depleting metabolic resource; **choice architecture** is not.
 
-- **Zero friction to lock:** One-line install on Windows, macOS, or Linux. Adding any domain (`reddit.com`, `tiktok.com`, `youtube.com`) in the **Sites** tab takes effect immediately.
-- **Diabolical friction to unlock or remove:** Unlocking access for 15 minutes, removing a site from the list, or disabling Monolith all require solving a unique, server-verified Diabolical Sudoku. Closing the browser preserves your puzzle. There is no skip button.
+Monolith applies three principles from cognitive psychology and attention economics:
+
+1. **The System 2 Circuit-Breaker:** A 23-clue Diabolical Sudoku or 0-clue Killer Sudoku cannot be solved on autopilot. The moment a distracting tab turns into a grid, your brain is forced into a metabolic handoff from System 1 to **System 2** (prefrontal working memory, deliberate constraint propagation). Half the time, by the second row, you realize you didn't actually want to scroll—you were just avoiding a hard thought—and you close the tab voluntarily.
+2. **Asymmetric Friction (The Ratchet):** Every conventional site blocker fails for the same reason: if it is easy to configure, it is just as easy to disable when your discipline drops at 11 PM. Monolith splits the friction in two:
+   - **Zero friction to lock:** One-line install on Windows, macOS, or Linux. Adding any domain (`reddit.com`, `tiktok.com`, `youtube.com`) in the **Monolith** management app takes one click.
+   - **Diabolical friction to unlock or remove:** Earning access (15 min for Classic, 30 min for Killer), removing a site, or disabling Monolith all require solving a server-verified Diabolical Sudoku. No skip button. No hints.
+3. **Earned Dopamine Over Cheap Dopamine:** Infinite feeds flatten baseline motivation by delivering high-frequency stimulation with zero cognitive cost. Monolith does not lecture you, lock you out permanently, or sell you a subscription—it simply re-attaches effort to reward. If you want to check X, earn it with focused thought.
 
 ---
 
