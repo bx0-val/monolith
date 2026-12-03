@@ -15,25 +15,34 @@ pub const CA_COMMON_NAME: &str = "Monolith Local CA";
 
 fn tls_dir(is_service: bool) -> PathBuf {
     if is_service {
-        PathBuf::from(r"C:\ProgramData\Monolith\tls")
+        #[cfg(windows)]
+        return PathBuf::from(r"C:\ProgramData\Monolith\tls");
+        #[cfg(not(windows))]
+        return PathBuf::from("/var/lib/monolith/tls");
     } else {
         std::env::temp_dir().join("monolith-dev-tls")
     }
 }
 
-fn lock_file_to_system(path: &Path) {
-    let _ = Command::new("icacls")
-        .args([
-            &path.to_string_lossy(),
-            "/inheritance:r",
-            "/grant:r",
-            "NT AUTHORITY\\SYSTEM:F",
-        ])
-        .output();
+fn lock_file_to_root(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("icacls")
+            .args([
+                &path.to_string_lossy(),
+                "/inheritance:r",
+                "/grant:r",
+                "NT AUTHORITY\\SYSTEM:F",
+            ])
+            .output();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
 }
 
-/// Expand root domains (e.g. "instagram.com", "x.com", "reddit.com") into TLS SANs
-/// (both apex and wildcard *.domain, plus twitter.com / t.co when x.com is blocked).
 fn expand_tls_sans(sites: &[String]) -> Vec<String> {
     let mut sans = Vec::new();
     for site in sites {
@@ -55,19 +64,21 @@ fn expand_tls_sans(sites: &[String]) -> Vec<String> {
     sans
 }
 
-/// Ensure the local Root CA exists (trusted in Windows LocalMachine\Root + Firefox policy)
-/// and (re)issue the leaf TLS certificate covering all currently blocked domains.
-/// The CA private key is locked to NT AUTHORITY\SYSTEM:F so only the hardened service can sign new site SANs.
 pub fn ensure_and_sign_leaf(is_service: bool, sites: &[String]) -> Result<(PathBuf, PathBuf), String> {
     let dir = tls_dir(is_service);
     fs::create_dir_all(&dir).map_err(|e| format!("create tls dir: {}", e))?;
+    #[cfg(unix)]
+    if is_service {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
 
     let ca_crt_path = dir.join("ca.crt");
     let ca_key_path = dir.join("ca.key");
     let srv_crt_path = dir.join("server.crt");
     let srv_key_path = dir.join("server.key");
 
-    // 1. Load or create Root CA with deterministic parameters so reloaded CA always matches ca.crt in LocalMachine\Root
+    // 1. Load or create Root CA with deterministic parameters so reloaded CA always matches ca.crt
     let mut ca_params = CertificateParams::default();
     let mut ca_dn = DistinguishedName::new();
     ca_dn.push(DnType::CommonName, CA_COMMON_NAME);
@@ -96,11 +107,9 @@ pub fn ensure_and_sign_leaf(is_service: bool, sites: &[String]) -> Result<(PathB
         fs::write(&ca_key_path, kp.serialize_pem()).map_err(|e| format!("write ca.key: {}", e))?;
         fs::write(&ca_crt_path, cert.pem()).map_err(|e| format!("write ca.crt: {}", e))?;
         if is_service {
-            lock_file_to_system(&ca_key_path);
-            let _ = Command::new("certutil")
-                .args(["-delstore", "Root", CA_COMMON_NAME])
-                .output();
-            install_ca_in_windows_trust_store(&ca_crt_path);
+            lock_file_to_root(&ca_key_path);
+            remove_ca_from_os_trust_store();
+            install_ca_in_os_trust_store(&ca_crt_path);
         }
         (kp, cert)
     };
@@ -111,7 +120,10 @@ pub fn ensure_and_sign_leaf(is_service: bool, sites: &[String]) -> Result<(PathB
     let mut srv_dn = DistinguishedName::new();
     srv_dn.push(
         DnType::CommonName,
-        sites.first().cloned().unwrap_or_else(|| "localhost".to_string()),
+        sites
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "localhost".to_string()),
     );
     srv_dn.push(DnType::OrganizationName, "Monolith");
     srv_params.distinguished_name = srv_dn;
@@ -143,13 +155,14 @@ pub fn ensure_and_sign_leaf(is_service: bool, sites: &[String]) -> Result<(PathB
     fs::write(&srv_key_path, srv_key.serialize_pem())
         .map_err(|e| format!("write server.key: {}", e))?;
     if is_service {
-        lock_file_to_system(&srv_key_path);
+        lock_file_to_root(&srv_key_path);
     }
 
     Ok((srv_crt_path, srv_key_path))
 }
 
-pub fn install_ca_in_windows_trust_store(ca_crt_path: &Path) {
+#[cfg(windows)]
+pub fn install_ca_in_os_trust_store(ca_crt_path: &Path) {
     let _ = Command::new("certutil")
         .args(["-addstore", "-f", "Root", &ca_crt_path.to_string_lossy()])
         .output();
@@ -169,11 +182,107 @@ pub fn install_ca_in_windows_trust_store(ca_crt_path: &Path) {
         .output();
 }
 
-pub fn remove_local_ca() {
+#[cfg(target_os = "macos")]
+pub fn install_ca_in_os_trust_store(ca_crt_path: &Path) {
+    let _ = Command::new("security")
+        .args([
+            "add-trusted-cert",
+            "-d",
+            "-r",
+            "trustRoot",
+            "-k",
+            "/Library/Keychains/System.keychain",
+            &ca_crt_path.to_string_lossy(),
+        ])
+        .output();
+}
+
+#[cfg(target_os = "linux")]
+pub fn install_ca_in_os_trust_store(ca_crt_path: &Path) {
+    // Debian / Ubuntu
+    let deb_dir = Path::new("/usr/local/share/ca-certificates");
+    if deb_dir.exists() {
+        let _ = fs::copy(ca_crt_path, deb_dir.join("monolith-ca.crt"));
+        let _ = Command::new("update-ca-certificates").output();
+    }
+    // Fedora / RHEL / Arch
+    let rpm_dir = Path::new("/etc/pki/ca-trust/source/anchors");
+    if rpm_dir.exists() {
+        let _ = fs::copy(ca_crt_path, rpm_dir.join("monolith-ca.crt"));
+        let _ = Command::new("update-ca-trust").args(["extract"]).output();
+    }
+    // Chrome / Chromium NSS DB for each user in /home
+    if let Ok(entries) = fs::read_dir("/home") {
+        for entry in entries.flatten() {
+            let nssdb = entry.path().join(".pki/nssdb");
+            if nssdb.exists() {
+                let _ = Command::new("certutil")
+                    .args([
+                        "-d",
+                        &format!("sql:{}", nssdb.to_string_lossy()),
+                        "-A",
+                        "-t",
+                        "C,,",
+                        "-n",
+                        CA_COMMON_NAME,
+                        "-i",
+                        &ca_crt_path.to_string_lossy(),
+                    ])
+                    .output();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn remove_ca_from_os_trust_store() {
     let _ = Command::new("certutil")
         .args(["-delstore", "Root", CA_COMMON_NAME])
         .output();
+}
+
+#[cfg(target_os = "macos")]
+fn remove_ca_from_os_trust_store() {
+    let _ = Command::new("security")
+        .args([
+            "delete-certificate",
+            "-c",
+            CA_COMMON_NAME,
+            "/Library/Keychains/System.keychain",
+        ])
+        .output();
+}
+
+#[cfg(target_os = "linux")]
+fn remove_ca_from_os_trust_store() {
+    let _ = fs::remove_file("/usr/local/share/ca-certificates/monolith-ca.crt");
+    let _ = Command::new("update-ca-certificates").args(["--fresh"]).output();
+    let _ = fs::remove_file("/etc/pki/ca-trust/source/anchors/monolith-ca.crt");
+    let _ = Command::new("update-ca-trust").args(["extract"]).output();
+    if let Ok(entries) = fs::read_dir("/home") {
+        for entry in entries.flatten() {
+            let nssdb = entry.path().join(".pki/nssdb");
+            if nssdb.exists() {
+                let _ = Command::new("certutil")
+                    .args([
+                        "-d",
+                        &format!("sql:{}", nssdb.to_string_lossy()),
+                        "-D",
+                        "-n",
+                        CA_COMMON_NAME,
+                    ])
+                    .output();
+            }
+        }
+    }
+}
+
+pub fn remove_local_ca() {
+    remove_ca_from_os_trust_store();
+    #[cfg(windows)]
     let _ = fs::remove_dir_all(r"C:\ProgramData\Monolith\tls");
+    #[cfg(not(windows))]
+    let _ = fs::remove_dir_all("/var/lib/monolith/tls");
 }
 
 pub fn load_rustls_config(is_service: bool, sites: &[String]) -> Result<Arc<ServerConfig>, String> {
