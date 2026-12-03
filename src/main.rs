@@ -23,12 +23,19 @@ fn open_app_window() {
             r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         ];
 
+        let profile_dir = std::env::var("LOCALAPPDATA")
+            .map(|d| format!(r"{}\Monolith\ui-profile", d))
+            .unwrap_or_else(|_| r"C:\ProgramData\Monolith\ui-profile".to_string());
+
         for browser in browser_candidates {
             if Path::new(browser).exists()
                 && Command::new(browser)
                     .args([
                         &format!("--app={}", url),
+                        &format!("--user-data-dir={}", profile_dir),
                         "--window-size=640,480",
+                        "--no-first-run",
+                        "--no-default-browser-check",
                         "--class=Monolith",
                     ])
                     .spawn()
