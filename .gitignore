@@ -2,4 +2,5 @@
 /.cargo
 *.pdb
 *.log
+*.mp4
 monolith-dev-state.json

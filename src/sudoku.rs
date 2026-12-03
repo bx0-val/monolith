@@ -3,6 +3,49 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DifficultyTier {
+    Tier1Foundations = 1, // Singles only (Rank Setter / approachable)
+    Tier2Focused = 2,     // Singles + Pointing Pairs / Locked Candidates
+    Tier3Sharp = 3,       // Singles + Locked Candidates + Naked Pairs
+    Tier4Diabolical = 4,  // Advanced techniques (X-Wing, Skyscraper, Chains)
+}
+
+impl DifficultyTier {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Tier1Foundations,
+            2 => Self::Tier2Focused,
+            3 => Self::Tier3Sharp,
+            _ => Self::Tier4Diabolical,
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub fn next(self) -> Self {
+        Self::from_u8((self.as_u8() + 1).min(4))
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tier1Foundations => "Tier I · Foundations",
+            Self::Tier2Focused => "Tier II · Focused",
+            Self::Tier3Sharp => "Tier III · Sharp",
+            Self::Tier4Diabolical => "Tier IV · Diabolical",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TechniqueHint {
+    pub technique: String,
+    pub message: String,
+    pub focus_cells: Vec<usize>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PuzzleKind {
@@ -454,6 +497,522 @@ fn random_id() -> String {
     let mut rng = rand::thread_rng();
     let v: u64 = rng.gen();
     format!("{:016x}", v)
+}
+
+/// Generate a Classic Sudoku calibrated to the exact requested human-logic DifficultyTier:
+/// - Tier 1 (Foundations / Rank Setter): Solvable purely with Naked & Hidden Singles (~32-36 clues)
+/// - Tier 2 (Focused): Requires Pointing Pairs / Locked Candidates (~28-31 clues)
+/// - Tier 3 (Sharp): Requires Naked Pairs (~25-28 clues)
+/// - Tier 4 (Diabolical): Requires techniques beyond singles/locked/pairs (X-Wing, Skyscraper, Chains)
+pub fn generate_classic_for_tier(tier: DifficultyTier) -> PuzzleChallenge {
+    if tier == DifficultyTier::Tier4Diabolical {
+        return generate_diabolical_classic(false);
+    }
+
+    let mut rng = rand::thread_rng();
+    let deadline = Instant::now() + Duration::from_millis(900);
+    let mut best: Option<(PuzzleChallenge, i32)> = None;
+
+    let (min_clues, max_clues, target_rank) = match tier {
+        DifficultyTier::Tier1Foundations => (31usize, 36usize, 1u8),
+        DifficultyTier::Tier2Focused => (27usize, 32usize, 2u8),
+        DifficultyTier::Tier3Sharp => (24usize, 29usize, 3u8),
+        DifficultyTier::Tier4Diabolical => (21usize, 26usize, 4u8),
+    };
+
+    for attempt in 0..90 {
+        let solution = generate_solved_board(&mut rng);
+        let mut puzzle = solution;
+        let mut indices: Vec<usize> = (0..81).collect();
+        indices.shuffle(&mut rng);
+
+        let mut clues = 81usize;
+        let stop_at = rng.gen_range(min_clues..=max_clues);
+
+        for idx in indices {
+            if clues <= stop_at {
+                break;
+            }
+            let backup = puzzle[idx];
+            puzzle[idx] = 0;
+            if count_classic_solutions(&puzzle, 2) != 1 {
+                puzzle[idx] = backup;
+            } else {
+                clues -= 1;
+            }
+        }
+
+        let (achieved_tier, score) = classify_classic_tier(&puzzle);
+        let diff = (achieved_tier as i32 - target_rank as i32).abs();
+
+        let challenge = PuzzleChallenge {
+            id: random_id(),
+            kind: PuzzleKind::ClassicDiabolical,
+            puzzle: puzzle.to_vec(),
+            solution: solution.to_vec(),
+            cages: Vec::new(),
+            clue_count: clues,
+            difficulty_score: score,
+            difficulty_label: tier.name().to_string(),
+        };
+
+        if best.as_ref().is_none_or(|(_, b_diff)| diff < *b_diff) {
+            best = Some((challenge.clone(), diff));
+        }
+
+        if achieved_tier == target_rank {
+            return challenge;
+        }
+        if attempt >= 10 && Instant::now() >= deadline {
+            break;
+        }
+    }
+
+    best.expect("at least one tiered sudoku generated").0
+}
+
+/// Classify a Classic Sudoku into Tier 1..4 based on the highest human technique required.
+fn classify_classic_tier(puzzle: &[u8; 81]) -> (u8, u32) {
+    let mut cands = [0x1FFu16; 81];
+    let mut solved = [0u8; 81];
+
+    let eliminate_peers = |idx: usize, d: u8, cands: &mut [u16; 81]| {
+        let r = idx / 9;
+        let c = idx % 9;
+        let br = (r / 3) * 3;
+        let bc = (c / 3) * 3;
+        let bit = 1u16 << (d - 1);
+        for k in 0..9 {
+            cands[r * 9 + k] &= !bit;
+            cands[k * 9 + c] &= !bit;
+            cands[(br + k / 3) * 9 + (bc + k % 3)] &= !bit;
+        }
+        cands[idx] = 0;
+    };
+
+    for i in 0..81 {
+        if puzzle[i] != 0 {
+            solved[i] = puzzle[i];
+            eliminate_peers(i, puzzle[i], &mut cands);
+        }
+    }
+
+    let mut score = 0u32;
+    let mut max_tier = 1u8;
+
+    loop {
+        let mut progress = false;
+        // Tier 1: Naked Singles
+        for i in 0..81 {
+            if solved[i] == 0 && cands[i].count_ones() == 1 {
+                let d = (cands[i].trailing_zeros() as u8) + 1;
+                solved[i] = d;
+                eliminate_peers(i, d, &mut cands);
+                score += 2;
+                progress = true;
+            }
+        }
+        if progress {
+            continue;
+        }
+
+        // Tier 1: Hidden Singles
+        for unit_type in 0..3 {
+            for u in 0..9 {
+                let cells: [usize; 9] = match unit_type {
+                    0 => std::array::from_fn(|k| u * 9 + k),
+                    1 => std::array::from_fn(|k| k * 9 + u),
+                    _ => {
+                        let br = (u / 3) * 3;
+                        let bc = (u % 3) * 3;
+                        std::array::from_fn(|k| (br + k / 3) * 9 + (bc + k % 3))
+                    }
+                };
+                for d in 1..=9u8 {
+                    let bit = 1u16 << (d - 1);
+                    let mut count = 0;
+                    let mut pos = 0;
+                    for &cell in &cells {
+                        if solved[cell] == 0 && (cands[cell] & bit) != 0 {
+                            count += 1;
+                            pos = cell;
+                        }
+                    }
+                    if count == 1 {
+                        solved[pos] = d;
+                        eliminate_peers(pos, d, &mut cands);
+                        score += 6;
+                        progress = true;
+                    }
+                }
+            }
+        }
+        if progress {
+            continue;
+        }
+
+        // Tier 2: Locked Candidates (Pointing Pairs/Triples)
+        for b in 0..9 {
+            let br = (b / 3) * 3;
+            let bc = (b % 3) * 3;
+            for d in 1..=9u8 {
+                let bit = 1u16 << (d - 1);
+                let mut r_mask = 0u8;
+                let mut c_mask = 0u8;
+                for k in 0..9 {
+                    let r = br + k / 3;
+                    let c = bc + k % 3;
+                    let idx = r * 9 + c;
+                    if solved[idx] == 0 && (cands[idx] & bit) != 0 {
+                        r_mask |= 1 << (r - br);
+                        c_mask |= 1 << (c - bc);
+                    }
+                }
+                if r_mask.count_ones() == 1 {
+                    let target_r = br + r_mask.trailing_zeros() as usize;
+                    for c in 0..9 {
+                        if c < bc || c >= bc + 3 {
+                            let idx = target_r * 9 + c;
+                            if (cands[idx] & bit) != 0 {
+                                cands[idx] &= !bit;
+                                score += 25;
+                                max_tier = max_tier.max(2);
+                                progress = true;
+                            }
+                        }
+                    }
+                }
+                if c_mask.count_ones() == 1 {
+                    let target_c = bc + c_mask.trailing_zeros() as usize;
+                    for r in 0..9 {
+                        if r < br || r >= br + 3 {
+                            let idx = r * 9 + target_c;
+                            if (cands[idx] & bit) != 0 {
+                                cands[idx] &= !bit;
+                                score += 25;
+                                max_tier = max_tier.max(2);
+                                progress = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if progress {
+            continue;
+        }
+
+        // Tier 3: Naked Pairs
+        for unit_type in 0..3 {
+            for u in 0..9 {
+                let cells: [usize; 9] = match unit_type {
+                    0 => std::array::from_fn(|k| u * 9 + k),
+                    1 => std::array::from_fn(|k| k * 9 + u),
+                    _ => {
+                        let br = (u / 3) * 3;
+                        let bc = (u % 3) * 3;
+                        std::array::from_fn(|k| (br + k / 3) * 9 + (bc + k % 3))
+                    }
+                };
+                for i in 0..9 {
+                    let ci = cells[i];
+                    if solved[ci] != 0 || cands[ci].count_ones() != 2 {
+                        continue;
+                    }
+                    for j in (i + 1)..9 {
+                        let cj = cells[j];
+                        if solved[cj] == 0 && cands[cj] == cands[ci] {
+                            let pair_mask = cands[ci];
+                            for &ck in &cells {
+                                if ck != ci && ck != cj && (cands[ck] & pair_mask) != 0 {
+                                    cands[ck] &= !pair_mask;
+                                    score += 40;
+                                    max_tier = max_tier.max(3);
+                                    progress = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !progress {
+            break;
+        }
+    }
+
+    if solved.iter().any(|&v| v == 0) {
+        (4, (score + 450).min(999))
+    } else {
+        (max_tier, score)
+    }
+}
+
+/// Pure human-logic Technique Hint Coach: inspects the user's current board without spoiling the answer.
+pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> TechniqueHint {
+    if current_grid.len() != 81 {
+        return TechniqueHint {
+            technique: "Board".to_string(),
+            message: "Keep filling cells to analyze the board.".to_string(),
+            focus_cells: Vec::new(),
+        };
+    }
+
+    // 1. Check if the user has any wrong digit placed
+    let wrong: Vec<usize> = (0..81)
+        .filter(|&i| current_grid[i] != 0 && current_grid[i] != ch.solution[i])
+        .collect();
+    if !wrong.is_empty() {
+        let first = wrong[0];
+        return TechniqueHint {
+            technique: "Check Entry".to_string(),
+            message: format!(
+                "R{}C{} doesn't match the unique solution. Double-check how you deduced it.",
+                first / 9 + 1,
+                first % 9 + 1
+            ),
+            focus_cells: vec![first],
+        };
+    }
+
+    // Build candidate masks from current_grid
+    let mut cands = [0x1FFu16; 81];
+    for i in 0..81 {
+        let v = current_grid[i];
+        if v != 0 {
+            let r = i / 9;
+            let c = i % 9;
+            let br = (r / 3) * 3;
+            let bc = (c / 3) * 3;
+            let bit = 1u16 << (v - 1);
+            for k in 0..9 {
+                cands[r * 9 + k] &= !bit;
+                cands[k * 9 + c] &= !bit;
+                cands[(br + k / 3) * 9 + (bc + k % 3)] &= !bit;
+            }
+            cands[i] = 0;
+        }
+    }
+
+    // 2. Killer-specific cage single (if a cage has only 1 empty cell left)
+    for cage in &ch.cages {
+        let empties: Vec<usize> = cage
+            .cells
+            .iter()
+            .copied()
+            .filter(|&c| current_grid[c] == 0)
+            .collect();
+        if empties.len() == 1 {
+            let cell = empties[0];
+            return TechniqueHint {
+                technique: "Cage Sum".to_string(),
+                message: format!(
+                    "Only R{}C{} is left in the {}-sum cage—subtract the placed digits from {}.",
+                    cell / 9 + 1,
+                    cell % 9 + 1,
+                    cage.sum,
+                    cage.sum
+                ),
+                focus_cells: vec![cell],
+            };
+        }
+    }
+
+    // 3. Naked Single
+    for i in 0..81 {
+        if current_grid[i] == 0 && cands[i].count_ones() == 1 {
+            return TechniqueHint {
+                technique: "Naked Single".to_string(),
+                message: format!(
+                    "Look at R{}C{}: eight of the nine digits already appear in its row, column, or 3×3 box.",
+                    i / 9 + 1,
+                    i % 9 + 1
+                ),
+                focus_cells: vec![i],
+            };
+        }
+    }
+
+    // 4. Hidden Single (Box, Row, Col)
+    for (unit_type, label) in [(2usize, "Box"), (0, "Row"), (1, "Column")] {
+        for u in 0..9 {
+            let cells: [usize; 9] = match unit_type {
+                0 => std::array::from_fn(|k| u * 9 + k),
+                1 => std::array::from_fn(|k| k * 9 + u),
+                _ => {
+                    let br = (u / 3) * 3;
+                    let bc = (u % 3) * 3;
+                    std::array::from_fn(|k| (br + k / 3) * 9 + (bc + k % 3))
+                }
+            };
+            for d in 1..=9u8 {
+                let bit = 1u16 << (d - 1);
+                let mut count = 0;
+                let mut pos = 0;
+                for &cell in &cells {
+                    if current_grid[cell] == 0 && (cands[cell] & bit) != 0 {
+                        count += 1;
+                        pos = cell;
+                    }
+                }
+                if count == 1 {
+                    return TechniqueHint {
+                        technique: "Hidden Single".to_string(),
+                        message: format!(
+                            "In {} {}, there is only one cell that can hold the digit {} (check R{}C{}).",
+                            label,
+                            u + 1,
+                            d,
+                            pos / 9 + 1,
+                            pos % 9 + 1
+                        ),
+                        focus_cells: vec![pos],
+                    };
+                }
+            }
+        }
+    }
+
+    // 5. Pointing Pair / Locked Candidates
+    for b in 0..9 {
+        let br = (b / 3) * 3;
+        let bc = (b % 3) * 3;
+        for d in 1..=9u8 {
+            let bit = 1u16 << (d - 1);
+            let mut positions = Vec::new();
+            for k in 0..9 {
+                let idx = (br + k / 3) * 9 + (bc + k % 3);
+                if current_grid[idx] == 0 && (cands[idx] & bit) != 0 {
+                    positions.push(idx);
+                }
+            }
+            if positions.len() >= 2 {
+                let same_r = positions.iter().all(|&p| p / 9 == positions[0] / 9);
+                if same_r {
+                    let r = positions[0] / 9;
+                    let has_elim = (0..9)
+                        .any(|c| (c < bc || c >= bc + 3) && (cands[r * 9 + c] & bit) != 0);
+                    if has_elim {
+                        return TechniqueHint {
+                            technique: "Pointing Pair".to_string(),
+                            message: format!(
+                                "In Box {}, digit {} is locked into Row {}. Eliminate {} from the rest of Row {}.",
+                                b + 1,
+                                d,
+                                r + 1,
+                                d,
+                                r + 1
+                            ),
+                            focus_cells: positions,
+                        };
+                    }
+                }
+                let same_c = positions.iter().all(|&p| p % 9 == positions[0] % 9);
+                if same_c {
+                    let c = positions[0] % 9;
+                    let has_elim = (0..9)
+                        .any(|r| (r < br || r >= br + 3) && (cands[r * 9 + c] & bit) != 0);
+                    if has_elim {
+                        return TechniqueHint {
+                            technique: "Pointing Pair".to_string(),
+                            message: format!(
+                                "In Box {}, digit {} is locked into Column {}. Eliminate {} from the rest of Column {}.",
+                                b + 1,
+                                d,
+                                c + 1,
+                                d,
+                                c + 1
+                            ),
+                            focus_cells: positions,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Naked Pair
+    for (unit_type, label) in [(0usize, "Row"), (1, "Column"), (2, "Box")] {
+        for u in 0..9 {
+            let cells: [usize; 9] = match unit_type {
+                0 => std::array::from_fn(|k| u * 9 + k),
+                1 => std::array::from_fn(|k| k * 9 + u),
+                _ => {
+                    let br = (u / 3) * 3;
+                    let bc = (u % 3) * 3;
+                    std::array::from_fn(|k| (br + k / 3) * 9 + (bc + k % 3))
+                }
+            };
+            for i in 0..9 {
+                let ci = cells[i];
+                if current_grid[ci] != 0 || cands[ci].count_ones() != 2 {
+                    continue;
+                }
+                for j in (i + 1)..9 {
+                    let cj = cells[j];
+                    if current_grid[cj] == 0 && cands[cj] == cands[ci] {
+                        let mask = cands[ci];
+                        let has_elim = cells
+                            .iter()
+                            .any(|&ck| ck != ci && ck != cj && (cands[ck] & mask) != 0);
+                        if has_elim {
+                            let d1 = mask.trailing_zeros() + 1;
+                            let d2 = (mask & (mask - 1)).trailing_zeros() + 1;
+                            return TechniqueHint {
+                                technique: "Naked Pair".to_string(),
+                                message: format!(
+                                    "In {} {}, R{}C{} and R{}C{} only allow {{{}, {}}}. Eliminate {} and {} from the rest of {} {}.",
+                                    label,
+                                    u + 1,
+                                    ci / 9 + 1,
+                                    ci % 9 + 1,
+                                    cj / 9 + 1,
+                                    cj % 9 + 1,
+                                    d1,
+                                    d2,
+                                    d1,
+                                    d2,
+                                    label,
+                                    u + 1
+                                ),
+                                focus_cells: vec![ci, cj],
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 7. Fallback: highlight tightest bivalue cell for chaining/bifurcation
+    let best_cell = (0..81)
+        .filter(|&i| current_grid[i] == 0 && cands[i].count_ones() >= 2)
+        .min_by_key(|&i| cands[i].count_ones());
+
+    if let Some(cell) = best_cell {
+        let mut digits = Vec::new();
+        for d in 1..=9u8 {
+            if (cands[cell] & (1 << (d - 1))) != 0 {
+                digits.push(d.to_string());
+            }
+        }
+        TechniqueHint {
+            technique: "Advanced Chain".to_string(),
+            message: format!(
+                "No basic singles or pairs left. Start a chain or Skyscraper from R{}C{} (candidates: {}).",
+                cell / 9 + 1,
+                cell % 9 + 1,
+                digits.join(", ")
+            ),
+            focus_cells: vec![cell],
+        }
+    } else {
+        TechniqueHint {
+            technique: "Complete".to_string(),
+            message: "All cells are filled—click Unlock to verify.".to_string(),
+            focus_cells: Vec::new(),
+        }
+    }
 }
 
 /// Generate a genuinely super-difficult ("Diabolical / Evil") Classic Sudoku puzzle.

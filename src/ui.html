@@ -231,6 +231,11 @@
     box-shadow: inset 0 0 0 2px var(--ink);
     z-index: 3;
   }
+  .cell.hint-focus {
+    background: rgba(212, 163, 89, 0.28);
+    box-shadow: inset 0 0 0 2px #B8862B;
+    z-index: 2;
+  }
   .cell.conflict { background: var(--danger-bg); }
   .cell.given .val { color: var(--ink); font-weight: 500; }
   .cell.user .val { color: var(--user-ink); font-weight: 500; }
@@ -480,6 +485,7 @@
     </div>
     <nav class="nav">
       <button class="nav-btn active" id="navClassic" onclick="switchView('access_classic')">Classic</button>
+      <button class="nav-btn" id="navStretch" onclick="switchView('access_stretch')">Stretch</button>
       <button class="nav-btn" id="navKiller" onclick="switchView('access_killer')">Killer</button>
       <button class="nav-btn" id="navSites" onclick="switchView('sites')">Sites</button>
       <button class="nav-btn danger" id="navDisable" onclick="switchView('disable')">Turn off</button>
@@ -510,8 +516,9 @@
         <button class="tool-btn" onclick="undo()">Undo</button>
         <button class="tool-btn" onclick="eraseSelected()">Erase</button>
         <button class="tool-btn" onclick="clearUserEntries()">Clear</button>
+        <button class="tool-btn" onclick="requestHint()">Hint</button>
       </div>
-      <button class="primary-btn" id="submitBtn" onclick="submitSolution()">Unlock for 15 min</button>
+      <button class="primary-btn" id="submitBtn" onclick="submitSolution()">Unlock for 10 min</button>
     </div>
   </div>
 
@@ -546,6 +553,7 @@
   let pendingRemoveDomain = null;
   let selectedIdx = 40;
   let notesMode = false;
+  let hintFocusCells = [];
   const boards = {};
 
   const SUGGESTED_SITES = [
@@ -571,6 +579,7 @@
   } else {
     // Desktop management app defaults directly to Sites (no unlock challenges until targeting a site)
     document.getElementById('navClassic').style.display = 'none';
+    document.getElementById('navStretch').style.display = 'none';
     document.getElementById('navKiller').style.display = 'none';
   }
 
@@ -592,6 +601,7 @@
   function activeChallenge() {
     if (!appState) return null;
     if (currentView === 'disable' || currentView === 'remove_site') return appState.disable_challenge;
+    if (currentView === 'access_stretch') return appState.access_stretch;
     if (currentView === 'access_killer') return appState.access_killer;
     return appState.access_classic;
   }
@@ -660,8 +670,10 @@
   function switchView(view, removeDomain = null) {
     currentView = view;
     pendingRemoveDomain = removeDomain;
+    hintFocusCells = [];
 
     document.getElementById('navClassic').classList.toggle('active', view === 'access_classic');
+    document.getElementById('navStretch').classList.toggle('active', view === 'access_stretch');
     document.getElementById('navKiller').classList.toggle('active', view === 'access_killer');
     document.getElementById('navSites').classList.toggle('active', view === 'sites' || view === 'remove_site');
     document.getElementById('navDisable').classList.toggle('active', view === 'disable');
@@ -680,8 +692,11 @@
     } else if (view === 'access_killer') {
       btn.textContent = 'Unlock for 30 min';
       btn.classList.remove('danger');
+    } else if (view === 'access_stretch') {
+      btn.textContent = 'Unlock for 20 min';
+      btn.classList.remove('danger');
     } else {
-      btn.textContent = 'Unlock for 15 min';
+      btn.textContent = 'Unlock for 10 min';
       btn.classList.remove('danger');
     }
 
@@ -781,6 +796,7 @@
     const ch = activeChallenge();
     if (!ch || selectedIdx < 0 || selectedIdx >= 81) return;
     if (ch.puzzle[selectedIdx] !== 0) return;
+    hintFocusCells = [];
 
     const b = getBoardState(ch);
     pushHistory(b);
@@ -908,6 +924,7 @@
 
       const classes = ['cell', isGiven ? 'given' : 'user'];
       if (i === selectedIdx) classes.push('selected');
+      else if (hintFocusCells.includes(i)) classes.push('hint-focus');
       else if (selVal && v === selVal) classes.push('same-val');
       else if (r === selR || c === selC || box === selBox) classes.push('peer');
       if (conflicts[i]) classes.push('conflict');
@@ -960,6 +977,28 @@
   function selectCell(idx) {
     selectedIdx = idx;
     renderBoard();
+  }
+
+  async function requestHint() {
+    const ch = activeChallenge();
+    if (!ch) return;
+    const b = getBoardState(ch);
+    try {
+      const res = await fetch('/api/hint', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: currentView, grid: b.values })
+      });
+      const data = await res.json();
+      if (data.technique && data.message) {
+        hintFocusCells = Array.isArray(data.focus_cells) ? data.focus_cells : [];
+        if (hintFocusCells.length > 0) selectedIdx = hintFocusCells[0];
+        setFeedback(`${data.technique}: ${data.message}`, 'ok');
+        renderBoard();
+      }
+    } catch {
+      setFeedback('Could not compute hint.', 'err');
+    }
   }
 
   async function submitSolution() {
@@ -1044,6 +1083,7 @@
       // In --no-ca mode on localhost, allow solving challenges directly in the app
       if (!isInterceptedSite && appState.no_ca) {
         document.getElementById('navClassic').style.display = '';
+        document.getElementById('navStretch').style.display = '';
         document.getElementById('navKiller').style.display = '';
       }
 
