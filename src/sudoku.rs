@@ -874,3 +874,83 @@ pub fn generate_killer_sudoku() -> PuzzleChallenge {
         difficulty_label: format!("KILLER · {} CLUES", clues),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn stress_test_diabolical_classic_uniqueness_and_verification() {
+        for i in 0..25 {
+            let ch = generate_diabolical_classic(i % 5 == 0);
+            assert_eq!(ch.puzzle.len(), 81);
+            assert_eq!(ch.solution.len(), 81);
+            let p_arr: [u8; 81] = ch.puzzle.clone().try_into().unwrap();
+
+            // 1. Must have exact unique solution
+            assert_eq!(
+                count_classic_solutions(&p_arr, 2),
+                1,
+                "Classic puzzle #{} did not have a unique solution",
+                i
+            );
+            // 2. Solution must be accepted by verify_solution
+            assert!(ch.verify_solution(&ch.solution));
+            assert!(is_valid_complete_board(&ch.solution, &[]));
+
+            // 3. Every given must match solution
+            for c in 0..81 {
+                if ch.puzzle[c] != 0 {
+                    assert_eq!(ch.puzzle[c], ch.solution[c]);
+                }
+            }
+
+            // 4. Corrupted board must be rejected
+            let mut bad = ch.solution.clone();
+            bad[0] = if bad[0] == 9 { 1 } else { bad[0] + 1 };
+            assert!(!ch.verify_solution(&bad));
+        }
+    }
+
+    #[test]
+    fn stress_test_killer_sudoku_cages_uniqueness_and_verification() {
+        for i in 0..25 {
+            let ch = generate_killer_sudoku();
+            assert_eq!(ch.puzzle.len(), 81);
+            assert_eq!(ch.solution.len(), 81);
+            assert!(!ch.cages.is_empty());
+
+            // 1. Cages must partition all 81 cells with zero overlap and valid sums/uniqueness
+            let mut seen = HashSet::new();
+            for cage in &ch.cages {
+                assert!(!cage.cells.is_empty());
+                let mut digit_set = HashSet::new();
+                let mut sum = 0u8;
+                for &cell in &cage.cells {
+                    assert!(cell < 81);
+                    assert!(seen.insert(cell), "Cell {} duplicated across cages", cell);
+                    let d = ch.solution[cell];
+                    assert!(
+                        digit_set.insert(d),
+                        "Digit {} repeated inside Killer cage {}",
+                        d,
+                        cage.id
+                    );
+                    sum += d;
+                }
+                assert_eq!(sum, cage.sum, "Cage sum mismatch on Killer puzzle #{}", i);
+            }
+            assert_eq!(seen.len(), 81, "Cages did not cover all 81 cells");
+
+            // 2. Solution must pass verify_solution and board validator
+            assert!(ch.verify_solution(&ch.solution));
+            assert!(is_valid_complete_board(&ch.solution, &ch.cages));
+
+            // 3. Corrupted board must be rejected
+            let mut bad = ch.solution.clone();
+            bad[40] = if bad[40] == 9 { 1 } else { bad[40] + 1 };
+            assert!(!ch.verify_solution(&bad));
+        }
+    }
+}

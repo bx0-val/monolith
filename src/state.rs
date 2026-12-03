@@ -319,3 +319,58 @@ impl AppState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn end_to_end_unlock_add_remove_and_disable_flows() {
+        let tmp = std::env::temp_dir().join(format!("monolith-test-{}.json", now_unix()));
+        let mut st = AppState {
+            data: AppState::fresh_state(),
+            state_path: tmp.clone(),
+            is_service: false,
+            enforcement: EnforcementReport::default(),
+            sites_version: 1,
+        };
+
+        // Starts locked
+        assert!(st.check_timer_and_lock_state());
+
+        // 1. Solve Classic -> unlocks for 15 minutes and rotates puzzle
+        let old_classic_id = st.data.access_classic.id.clone();
+        let classic_sol = st.data.access_classic.solution.clone();
+        let res = st.submit_solution("access_classic", &classic_sol, None);
+        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess)));
+        assert!(!st.check_timer_and_lock_state());
+        assert!(st.remaining_seconds() >= UNLOCK_DURATION_SECS - 2);
+        assert_ne!(st.data.access_classic.id, old_classic_id);
+
+        // 2. Relock + Solve Killer -> unlocks again and rotates puzzle
+        st.relock_now();
+        assert!(st.check_timer_and_lock_state());
+        let old_killer_id = st.data.access_killer.id.clone();
+        let killer_sol = st.data.access_killer.solution.clone();
+        let res = st.submit_solution("access_killer", &killer_sol, None);
+        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess)));
+        assert!(!st.check_timer_and_lock_state());
+        assert_ne!(st.data.access_killer.id, old_killer_id);
+
+        // 3. Add site (instant) + Remove site (requires Disable Sudoku)
+        assert_eq!(st.add_site("https://www.reddit.com/r/rust"), Ok("reddit.com".to_string()));
+        assert!(st.data.blocked_sites.contains(&"reddit.com".to_string()));
+
+        let disable_sol = st.data.disable_challenge.solution.clone();
+        let res = st.submit_solution("remove_site", &disable_sol, Some("reddit.com"));
+        assert!(matches!(res, Ok(SolveOutcome::RemovedSite(ref d)) if d == "reddit.com"));
+        assert!(!st.data.blocked_sites.contains(&"reddit.com".to_string()));
+
+        // 4. Solve Final Gate Disable -> triggers clean uninstall
+        let final_sol = st.data.disable_challenge.solution.clone();
+        let res = st.submit_solution("disable", &final_sol, None);
+        assert!(matches!(res, Ok(SolveOutcome::DisabledUtility)));
+
+        let _ = fs::remove_file(tmp);
+    }
+}

@@ -1,6 +1,6 @@
 [package]
 name = "monolith"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 description = "Cross-platform kernel-level & HTTPS browser-takeover focus enforcer gated by Diabolical & Killer Sudoku"
 
