@@ -572,6 +572,7 @@
     // Desktop management app defaults directly to Sites (no unlock challenges until targeting a site)
     document.getElementById('navClassic').style.display = 'none';
     document.getElementById('navKiller').style.display = 'none';
+    try { window.resizeTo(640, 480); } catch {}
   }
 
   if (localStorage.getItem('monolith_theme') === 'dark') {
