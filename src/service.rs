@@ -139,7 +139,8 @@ mod platform {
         res.map_err(|e| format!("SetServiceObjectSecurity failed: {}", e))
     }
 
-    pub fn install_service() -> Result<(), String> {
+    pub fn install_service(no_ca: bool) -> Result<(), String> {
+        tls::set_no_ca_mode(true, no_ca);
         let current_exe = std::env::current_exe().map_err(|e| format!("current_exe: {}", e))?;
         fs::create_dir_all(INSTALL_DIR)
             .map_err(|e| format!("create_dir_all {}: {}", INSTALL_DIR, e))?;
@@ -229,8 +230,10 @@ mod platform {
             let _ = CloseServiceHandle(scm);
         }
 
-        let default_sites = vec!["instagram.com".to_string(), "x.com".to_string()];
-        let _ = tls::ensure_and_sign_leaf(true, &default_sites);
+        if !no_ca {
+            let default_sites = vec!["instagram.com".to_string(), "x.com".to_string()];
+            let _ = tls::ensure_and_sign_leaf(true, &default_sites);
+        }
         let _ = install_start_menu_shortcut();
         Ok(())
     }
@@ -371,7 +374,8 @@ mod platform {
     const INSTALL_BIN: &str = "/usr/local/bin/monolith";
     const PLIST_PATH: &str = "/Library/LaunchDaemons/com.monolith.guard.plist";
 
-    pub fn install_service() -> Result<(), String> {
+    pub fn install_service(no_ca: bool) -> Result<(), String> {
+        tls::set_no_ca_mode(true, no_ca);
         let current_exe = std::env::current_exe().map_err(|e| format!("current_exe: {}", e))?;
         let _ = fs::create_dir_all("/usr/local/bin");
         let _ = fs::create_dir_all("/var/lib/monolith");
@@ -407,8 +411,10 @@ mod platform {
             .map_err(|e| format!("Failed to write {} (run with sudo): {}", PLIST_PATH, e))?;
         let _ = fs::set_permissions(PLIST_PATH, fs::Permissions::from_mode(0o644));
 
-        let default_sites = vec!["instagram.com".to_string(), "x.com".to_string()];
-        let _ = tls::ensure_and_sign_leaf(true, &default_sites);
+        if !no_ca {
+            let default_sites = vec!["instagram.com".to_string(), "x.com".to_string()];
+            let _ = tls::ensure_and_sign_leaf(true, &default_sites);
+        }
 
         let _ = Command::new("launchctl")
             .args(["bootout", "system", PLIST_PATH])
@@ -464,7 +470,8 @@ mod platform {
     const INSTALL_BIN: &str = "/usr/local/bin/monolith";
     const UNIT_PATH: &str = "/etc/systemd/system/monolith.service";
 
-    pub fn install_service() -> Result<(), String> {
+    pub fn install_service(no_ca: bool) -> Result<(), String> {
+        tls::set_no_ca_mode(true, no_ca);
         let current_exe = std::env::current_exe().map_err(|e| format!("current_exe: {}", e))?;
         let _ = fs::create_dir_all("/usr/local/bin");
         let _ = fs::create_dir_all("/var/lib/monolith");
@@ -494,8 +501,10 @@ WantedBy=multi-user.target\n";
         fs::write(UNIT_PATH, unit)
             .map_err(|e| format!("Failed to write {} (run with sudo): {}", UNIT_PATH, e))?;
 
-        let default_sites = vec!["instagram.com".to_string(), "x.com".to_string()];
-        let _ = tls::ensure_and_sign_leaf(true, &default_sites);
+        if !no_ca {
+            let default_sites = vec!["instagram.com".to_string(), "x.com".to_string()];
+            let _ = tls::ensure_and_sign_leaf(true, &default_sites);
+        }
 
         let _ = Command::new("systemctl").args(["daemon-reload"]).output();
         let _ = Command::new("systemctl")
@@ -533,8 +542,8 @@ WantedBy=multi-user.target\n";
     }
 }
 
-pub fn install_service() -> Result<(), String> {
-    platform::install_service()
+pub fn install_service(no_ca: bool) -> Result<(), String> {
+    platform::install_service(no_ca)
 }
 
 pub fn install_start_menu_shortcut() -> Result<(), String> {

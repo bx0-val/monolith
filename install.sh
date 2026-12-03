@@ -1,11 +1,21 @@
 #!/bin/sh
 # Monolith — One-line macOS & Linux Installer
-# Usage: curl -fsSL https://raw.githubusercontent.com/bx0-val/monolith/main/install.sh | sudo sh
+# Default (with HTTPS browser takeover):
+#   curl -fsSL https://raw.githubusercontent.com/bx0-val/monolith/main/install.sh | sudo sh
+# Block-only mode (no local Root CA installed):
+#   curl -fsSL https://raw.githubusercontent.com/bx0-val/monolith/main/install.sh | sudo MONOLITH_NO_CA=1 sh
 
 set -eu
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
+NO_CA="${MONOLITH_NO_CA:-0}"
+
+for arg in "$@"; do
+  if [ "$arg" = "--no-ca" ]; then
+    NO_CA="1"
+  fi
+done
 
 case "$OS" in
   Darwin)
@@ -32,6 +42,18 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+echo ""
+echo "Monolith will install:"
+echo "  - Hardened root background daemon (launchd on macOS / systemd on Linux)"
+echo "  - Kernel firewall rules (PF on macOS / nftables on Linux) + /etc/hosts entries"
+if [ "$NO_CA" = "1" ]; then
+  echo "  - Mode: --no-ca (block-only, no Root CA installed; solve at http://127.0.0.1:47391)"
+else
+  echo "  - Local per-machine Root CA (Monolith Local CA) for HTTPS browser tab takeover"
+fi
+echo "  - Full security details & recovery: https://github.com/bx0-val/monolith/blob/main/SECURITY.md"
+echo ""
+
 URL="https://github.com/bx0-val/monolith/releases/latest/download/${ASSET}"
 TMP="/tmp/monolith-installer"
 
@@ -40,9 +62,17 @@ curl -fSL "$URL" -o "$TMP"
 chmod +x "$TMP"
 
 echo "Installing Monolith kernel focus guard..."
-"$TMP" install
+if [ "$NO_CA" = "1" ]; then
+  "$TMP" install --no-ca
+else
+  "$TMP" install
+fi
 rm -f "$TMP"
 
 echo ""
 echo "Monolith is active."
-echo "Open https://instagram.com, https://x.com, or http://127.0.0.1:47391."
+if [ "$NO_CA" = "1" ]; then
+  echo "Open http://127.0.0.1:47391 to solve puzzles or manage sites."
+else
+  echo "Open https://instagram.com, https://x.com, or http://127.0.0.1:47391."
+fi

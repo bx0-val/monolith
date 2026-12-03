@@ -586,8 +586,23 @@
     return appState.access_classic;
   }
 
+  let draftTimer = null;
+
   function getBoardState(ch) {
     if (!boards[ch.id]) {
+      // 1. Prefer server-persisted draft (syncs across instagram.com, x.com, localhost, and browsers!)
+      const srvDraft = appState?.drafts?.[ch.id];
+      if (srvDraft && Array.isArray(srvDraft.values) && srvDraft.values.length === 81) {
+        boards[ch.id] = {
+          values: srvDraft.values.slice(),
+          notes: Array.isArray(srvDraft.notes) && srvDraft.notes.length === 81
+            ? srvDraft.notes.slice()
+            : new Array(81).fill(0),
+          history: []
+        };
+        return boards[ch.id];
+      }
+      // 2. Fallback to localStorage
       const saved = localStorage.getItem('monolith_board_' + ch.id);
       if (saved) {
         try {
@@ -618,6 +633,18 @@
       values: b.values,
       notes: b.notes
     }));
+    // Sync to backend state.json so progress is preserved across all domains, tabs, browsers, and reboots
+    if (draftTimer) clearTimeout(draftTimer);
+    const id = ch.id;
+    const values = b.values.slice();
+    const notes = b.notes.slice();
+    draftTimer = setTimeout(() => {
+      fetch('/api/draft', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, values, notes })
+      }).catch(() => {});
+    }, 200);
   }
 
   function switchView(view, removeDomain = null) {

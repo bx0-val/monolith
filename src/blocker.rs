@@ -258,12 +258,18 @@ pub fn enforce_hosts(block: bool, sites: &[String]) -> Result<bool, String> {
 
     if block && !sites.is_empty() {
         let domains = expand_domains_for_sites(sites);
+        let no_ca = crate::tls::is_no_ca_mode(true);
+        let (v4_target, v6_target) = if no_ca {
+            ("0.0.0.0", "::")
+        } else {
+            ("127.0.0.1", "::1")
+        };
         output.push_str(nl);
         output.push_str(HOSTS_BEGIN);
         output.push_str(nl);
         for domain in domains {
-            output.push_str(&format!("127.0.0.1 {}{}", domain, nl));
-            output.push_str(&format!("::1 {}{}", domain, nl));
+            output.push_str(&format!("{} {}{}", v4_target, domain, nl));
+            output.push_str(&format!("{} {}{}", v6_target, domain, nl));
         }
         output.push_str(HOSTS_END);
         output.push_str(nl);
