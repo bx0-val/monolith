@@ -8,22 +8,22 @@
   :root {
     --bg: #F6F3EC;
     --board: #FCFBF8;
-    --ink: #1A1918;
-    --muted: #78736A;
-    --faint: #ABA59A;
-    --line: #DDD8CE;
-    --line-strong: #1A1918;
-    --peer: #EFECE4;
-    --same: #E3DED2;
-    --selected: #E9E2D0;
-    --user-ink: #24528A;
-    --danger: #B43228;
-    --danger-bg: #F8E5E3;
-    --cage-line: #8A8275;
-    --cage-sum: #5D564B;
-    --btn-bg: #1A1918;
+    --ink: #0D0D0C;
+    --muted: #5C574F;
+    --faint: #8F897E;
+    --line: #CFC9BD;
+    --line-strong: #0D0D0C;
+    --peer: #ECE7DC;
+    --same: #DDD6C5;
+    --selected: #E4DBC4;
+    --user-ink: #1052D6;
+    --danger: #C22A22;
+    --danger-bg: #FADCD9;
+    --cage-line: #686156;
+    --cage-sum: #3B362F;
+    --btn-bg: #0D0D0C;
     --btn-ink: #FCFBF8;
-    --btn-hover: #33312E;
+    --btn-hover: #2B2926;
     --serif: "Iowan Old Style", "Palatino Linotype", "Georgia", serif;
     --sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
     --num: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
@@ -32,22 +32,22 @@
   [data-theme="dark"] {
     --bg: #111110;
     --board: #171715;
-    --ink: #EAE6DC;
-    --muted: #8B867C;
-    --faint: #57534C;
-    --line: #292825;
-    --line-strong: #8D887D;
-    --peer: #1E1E1B;
-    --same: #282620;
-    --selected: #2F2B21;
-    --user-ink: #7DA9E0;
-    --danger: #E06C62;
-    --danger-bg: rgba(224, 108, 98, 0.16);
-    --cage-line: #6F6A60;
-    --cage-sum: #B2AA9B;
-    --btn-bg: #EAE6DC;
+    --ink: #F5F2EA;
+    --muted: #A19B8F;
+    --faint: #6D685E;
+    --line: #2F2E2A;
+    --line-strong: #A8A295;
+    --peer: #1F1F1C;
+    --same: #2A2821;
+    --selected: #332E22;
+    --user-ink: #5FA0FF;
+    --danger: #F06A60;
+    --danger-bg: rgba(240, 106, 96, 0.2);
+    --cage-line: #7D776C;
+    --cage-sum: #C7BFB0;
+    --btn-bg: #F5F2EA;
     --btn-ink: #111110;
-    --btn-hover: #D5D0C4;
+    --btn-hover: #DDD8CC;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -231,8 +231,8 @@
     z-index: 3;
   }
   .cell.conflict { background: var(--danger-bg); }
-  .cell.given .val { color: var(--ink); font-weight: 500; }
-  .cell.user .val { color: var(--user-ink); font-weight: 400; }
+  .cell.given .val { color: var(--ink); font-weight: 600; }
+  .cell.user .val { color: var(--user-ink); font-weight: 500; }
   .cell.conflict .val { color: var(--danger); }
 
   .notes {
@@ -254,7 +254,7 @@
     font-weight: 500;
   }
 
-  .notes span.match-note { color: var(--ink); font-weight: 700; }
+  .notes span.match-note { color: var(--user-ink); font-weight: 700; }
 
   .cage-box {
     position: absolute;
