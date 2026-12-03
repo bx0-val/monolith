@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Monolith</title>
+<style>
+  :root {
+    --bg: #F6F3EC;
+    --board: #FCFBF8;
+    --ink: #1A1918;
+    --muted: #78736A;
+    --faint: #ABA59A;
+    --line: #DDD8CE;
+    --line-strong: #1A1918;
+    --peer: #EFECE4;
+    --same: #E3DED2;
+    --selected: #E9E2D0;
+    --user-ink: #24528A;
+    --danger: #B43228;
+    --danger-bg: #F8E5E3;
+    --cage-line: #8A8275;
+    --cage-sum: #5D564B;
+    --btn-bg: #1A1918;
+    --btn-ink: #FCFBF8;
+    --btn-hover: #33312E;
+    --serif: "Iowan Old Style", "Palatino Linotype", "Georgia", serif;
+    --sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    --num: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  }
+
+  [data-theme="dark"] {
+    --bg: #111110;
+    --board: #171715;
+    --ink: #EAE6DC;
+    --muted: #8B867C;
+    --faint: #57534C;
+    --line: #292825;
+    --line-strong: #8D887D;
+    --peer: #1E1E1B;
+    --same: #282620;
+    --selected: #2F2B21;
+    --user-ink: #7DA9E0;
+    --danger: #E06C62;
+    --danger-bg: rgba(224, 108, 98, 0.16);
+    --cage-line: #6F6A60;
+    --cage-sum: #B2AA9B;
+    --btn-bg: #EAE6DC;
+    --btn-ink: #111110;
+    --btn-hover: #D5D0C4;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    padding: 24px 20px;
+  }
+
+  .shell {
+    width: 100%;
+    max-width: 516px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  /* Top Bar */
+  .topbar {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .title-group {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+  }
+
+  .wordmark {
+    font-family: var(--serif);
+    font-size: 23px;
+    font-weight: 400;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+
+  .site-host {
+    font-size: 13px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+
+  .nav {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .nav-btn {
+    background: none;
+    border: none;
+    padding: 2px 0 4px;
+    font-family: var(--sans);
+    font-size: 13px;
+    color: var(--muted);
+    cursor: pointer;
+    border-bottom: 1.5px solid transparent;
+    transition: color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .nav-btn:hover { color: var(--ink); }
+
+  .nav-btn.active {
+    color: var(--ink);
+    border-bottom-color: var(--ink);
+    font-weight: 500;
+  }
+
+  .nav-btn.danger.active {
+    color: var(--danger);
+    border-bottom-color: var(--danger);
+  }
+
+  .theme-btn {
+    background: none;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    padding: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: color 0.15s ease;
+  }
+
+  .theme-btn:hover { color: var(--ink); }
+
+  /* Unlocked bar */
+  .unlocked-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    background: var(--board);
+    border: 1px solid var(--line);
+    font-size: 13px;
+  }
+
+  .unlocked-bar .time {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+  }
+
+  .link-btn {
+    background: none;
+    border: none;
+    color: var(--danger);
+    font-family: var(--sans);
+    font-size: 13px;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  /* Puzzle View */
+  .puzzle-view {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .board-frame {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    background: var(--board);
+    border: 2px solid var(--line-strong);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.045);
+  }
+
+  [data-theme="dark"] .board-frame {
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(9, 1fr);
+    grid-template-rows: repeat(9, 1fr);
+    width: 100%;
+    height: 100%;
+  }
+
+  .cell {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-right: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    cursor: pointer;
+    font-family: var(--num);
+    font-size: clamp(20px, 4.4vw, 28px);
+    font-variant-numeric: tabular-nums;
+    transition: background-color 0.08s ease;
+  }
+
+  .cell:nth-child(9n) { border-right: none; }
+  .cell:nth-child(n+73) { border-bottom: none; }
+  .cell[data-c="2"], .cell[data-c="5"] { border-right: 2px solid var(--line-strong); }
+  .cell[data-r="2"], .cell[data-r="5"] { border-bottom: 2px solid var(--line-strong); }
+
+  .cell.peer { background: var(--peer); }
+  .cell.same-val { background: var(--same); }
+  .cell.selected {
+    background: var(--selected);
+    box-shadow: inset 0 0 0 2px var(--ink);
+    z-index: 3;
+  }
+  .cell.conflict { background: var(--danger-bg); }
+  .cell.given .val { color: var(--ink); font-weight: 500; }
+  .cell.user .val { color: var(--user-ink); font-weight: 400; }
+  .cell.conflict .val { color: var(--danger); }
+
+  .notes {
+    position: absolute;
+    inset: 4px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    pointer-events: none;
+  }
+
+  .notes span {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9.5px;
+    line-height: 1;
+    color: var(--muted);
+    font-weight: 500;
+  }
+
+  .notes span.match-note { color: var(--ink); font-weight: 700; }
+
+  .cage-box {
+    position: absolute;
+    inset: 3px;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .cage-box.top    { border-top: 1px dashed var(--cage-line); }
+  .cage-box.bottom { border-bottom: 1px dashed var(--cage-line); }
+  .cage-box.left   { border-left: 1px dashed var(--cage-line); }
+  .cage-box.right  { border-right: 1px dashed var(--cage-line); }
+  .cage-box:not(.top)    { top: 0; }
+  .cage-box:not(.bottom) { bottom: 0; }
+  .cage-box:not(.left)   { left: 0; }
+  .cage-box:not(.right)  { right: 0; }
+
+  .cage-sum {
+    position: absolute;
+    top: 2px;
+    left: 4px;
+    font-size: 9.5px;
+    font-weight: 600;
+    color: var(--cage-sum);
+    background: var(--board);
+    padding: 0 2px;
+    line-height: 1.1;
+    z-index: 4;
+    pointer-events: none;
+  }
+
+  .cell.peer .cage-sum { background: var(--peer); }
+  .cell.same-val .cage-sum { background: var(--same); }
+  .cell.selected .cage-sum { background: var(--selected); }
+
+  /* Number Strip */
+  .numbar {
+    display: grid;
+    grid-template-columns: repeat(9, 1fr);
+    gap: 6px;
+  }
+
+  .num-btn {
+    background: var(--board);
+    border: 1px solid var(--line);
+    color: var(--ink);
+    font-family: var(--num);
+    font-size: 20px;
+    font-weight: 400;
+    padding: 10px 0 6px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    transition: border-color 0.12s ease;
+  }
+
+  .num-btn:hover { border-color: var(--ink); }
+  .num-btn .rem { font-size: 9.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .num-btn.done { opacity: 0.3; }
+
+  /* Action Bar */
+  .actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .tool-btn {
+    background: none;
+    border: 1px solid transparent;
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: 13px;
+    padding: 7px 10px;
+    cursor: pointer;
+    transition: color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .tool-btn:hover { color: var(--ink); }
+
+  .tool-btn.active {
+    color: var(--ink);
+    border-color: var(--ink);
+    background: var(--board);
+    font-weight: 500;
+  }
+
+  .primary-btn {
+    background: var(--btn-bg);
+    color: var(--btn-ink);
+    border: 1px solid var(--btn-bg);
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 500;
+    padding: 9px 18px;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+  }
+
+  .primary-btn:hover { background: var(--btn-hover); }
+
+  .primary-btn.danger {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #FCFBF8;
+  }
+
+  /* Sites View */
+  .sites-view {
+    display: none;
+    flex-direction: column;
+    gap: 20px;
+    background: var(--board);
+    border: 1px solid var(--line);
+    padding: 24px;
+  }
+
+  .add-form {
+    display: flex;
+    gap: 8px;
+  }
+
+  .domain-input {
+    flex: 1;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 14px;
+    padding: 10px 12px;
+    outline: none;
+    user-select: text;
+  }
+
+  .domain-input:focus {
+    border-color: var(--ink);
+  }
+
+  .quick-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .quick-chip {
+    background: none;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: 12px;
+    padding: 5px 10px;
+    cursor: pointer;
+    transition: border-color 0.12s ease, color 0.12s ease;
+  }
+
+  .quick-chip:hover {
+    border-color: var(--ink);
+    color: var(--ink);
+  }
+
+  .site-list {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--line);
+  }
+
+  .site-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 13px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 14px;
+  }
+
+  .site-remove {
+    background: none;
+    border: none;
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+
+  .site-remove:hover {
+    color: var(--danger);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .sites-note {
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+
+  .feedback {
+    font-size: 13px;
+    min-height: 18px;
+    color: var(--muted);
+  }
+
+  .feedback.err { color: var(--danger); }
+  .feedback.ok { color: var(--user-ink); }
+</style>
+</head>
+<body>
+
+<main class="shell">
+  <header class="topbar">
+    <div class="title-group">
+      <h1 class="wordmark">Monolith</h1>
+      <span class="site-host" id="siteHost"></span>
+    </div>
+    <nav class="nav">
+      <button class="nav-btn active" id="navClassic" onclick="switchView('access_classic')">Classic</button>
+      <button class="nav-btn" id="navKiller" onclick="switchView('access_killer')">Killer</button>
+      <button class="nav-btn" id="navSites" onclick="switchView('sites')">Sites</button>
+      <button class="nav-btn danger" id="navDisable" onclick="switchView('disable')">Turn off</button>
+      <button class="theme-btn" id="themeBtn" onclick="toggleTheme()" aria-label="Toggle color theme" title="Toggle theme">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+      </button>
+    </nav>
+  </header>
+
+  <div class="unlocked-bar" id="unlockedBar">
+    <span>Access open for <span class="time" id="countdownText">15:00</span></span>
+    <button class="link-btn" onclick="relockNow()">Lock now</button>
+  </div>
+
+  <!-- Puzzle View -->
+  <div class="puzzle-view" id="puzzleView">
+    <div class="board-frame">
+      <div class="grid" id="grid"></div>
+    </div>
+
+    <div class="numbar" id="numbar"></div>
+
+    <div class="actions">
+      <div class="tools">
+        <button class="tool-btn" id="notesBtn" onclick="toggleNotes()">Notes</button>
+        <button class="tool-btn" onclick="undo()">Undo</button>
+        <button class="tool-btn" onclick="eraseSelected()">Erase</button>
+        <button class="tool-btn" onclick="clearUserEntries()">Clear</button>
+      </div>
+      <button class="primary-btn" id="submitBtn" onclick="submitSolution()">Unlock for 15 min</button>
+    </div>
+  </div>
+
+  <!-- Sites Management View (Zero-friction Add, Ratchet Remove) -->
+  <div class="sites-view" id="sitesView">
+    <form class="add-form" onsubmit="addSiteSubmit(event)">
+      <input
+        id="domainInput"
+        class="domain-input"
+        type="text"
+        placeholder="reddit.com"
+        autocomplete="off"
+        spellcheck="false"
+        aria-label="Domain to lock"
+      />
+      <button type="submit" class="primary-btn">Add</button>
+    </form>
+
+    <div class="quick-row" id="quickRow"></div>
+
+    <div class="site-list" id="siteList"></div>
+
+    <p class="sites-note">Adding a site locks it immediately. Removing a site requires solving a Diabolical Sudoku.</p>
+  </div>
+
+  <div class="feedback" id="feedback"></div>
+</main>
+
+<script>
+  let appState = null;
+  let currentView = 'access_classic'; // 'access_classic' | 'access_killer' | 'sites' | 'disable' | 'remove_site'
+  let pendingRemoveDomain = null;
+  let selectedIdx = 40;
+  let notesMode = false;
+  const boards = {};
+
+  const SUGGESTED_SITES = [
+    'reddit.com',
+    'tiktok.com',
+    'youtube.com',
+    'twitch.tv',
+    'facebook.com',
+    'threads.net',
+    'news.ycombinator.com'
+  ];
+
+  const host = window.location.hostname.replace(/^www\./, '');
+  const isInterceptedSite = host && host !== '127.0.0.1' && host !== 'localhost';
+  if (isInterceptedSite) {
+    document.getElementById('siteHost').textContent = host;
+    document.title = `Monolith · ${host}`;
+  }
+
+  if (localStorage.getItem('monolith_theme') === 'dark') {
+    document.documentElement.setAttribute('data-theme', 'dark');
+  }
+
+  function toggleTheme() {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    if (isDark) {
+      document.documentElement.removeAttribute('data-theme');
+      localStorage.setItem('monolith_theme', 'light');
+    } else {
+      document.documentElement.setAttribute('data-theme', 'dark');
+      localStorage.setItem('monolith_theme', 'dark');
+    }
+  }
+
+  function activeChallenge() {
+    if (!appState) return null;
+    if (currentView === 'disable' || currentView === 'remove_site') return appState.disable_challenge;
+    if (currentView === 'access_killer') return appState.access_killer;
+    return appState.access_classic;
+  }
+
+  function getBoardState(ch) {
+    if (!boards[ch.id]) {
+      const saved = localStorage.getItem('monolith_board_' + ch.id);
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed.values) && parsed.values.length === 81) {
+            boards[ch.id] = {
+              values: parsed.values,
+              notes: Array.isArray(parsed.notes) ? parsed.notes : new Array(81).fill(0),
+              history: []
+            };
+            return boards[ch.id];
+          }
+        } catch {}
+      }
+      boards[ch.id] = {
+        values: ch.puzzle.slice(),
+        notes: new Array(81).fill(0),
+        history: []
+      };
+    }
+    return boards[ch.id];
+  }
+
+  function persistBoard(ch) {
+    const b = boards[ch.id];
+    if (!b) return;
+    localStorage.setItem('monolith_board_' + ch.id, JSON.stringify({
+      values: b.values,
+      notes: b.notes
+    }));
+  }
+
+  function switchView(view, removeDomain = null) {
+    currentView = view;
+    pendingRemoveDomain = removeDomain;
+
+    document.getElementById('navClassic').classList.toggle('active', view === 'access_classic');
+    document.getElementById('navKiller').classList.toggle('active', view === 'access_killer');
+    document.getElementById('navSites').classList.toggle('active', view === 'sites' || view === 'remove_site');
+    document.getElementById('navDisable').classList.toggle('active', view === 'disable');
+
+    const isSites = view === 'sites';
+    document.getElementById('puzzleView').style.display = isSites ? 'none' : 'flex';
+    document.getElementById('sitesView').style.display = isSites ? 'flex' : 'none';
+
+    const btn = document.getElementById('submitBtn');
+    if (view === 'disable') {
+      btn.textContent = 'Disable Monolith';
+      btn.classList.add('danger');
+    } else if (view === 'remove_site' && removeDomain) {
+      btn.textContent = `Remove ${removeDomain}`;
+      btn.classList.add('danger');
+    } else {
+      btn.textContent = 'Unlock for 15 min';
+      btn.classList.remove('danger');
+    }
+
+    setFeedback('', '');
+    if (isSites) {
+      renderSites();
+    } else {
+      renderBoard();
+    }
+  }
+
+  function renderSites() {
+    if (!appState) return;
+    const sites = appState.blocked_sites || [];
+
+    const quickEl = document.getElementById('quickRow');
+    const available = SUGGESTED_SITES.filter(s => !sites.includes(s));
+    quickEl.innerHTML = available
+      .map(s => `<button type="button" class="quick-chip" onclick="addSiteDirect('${s}')">+ ${s}</button>`)
+      .join('');
+    quickEl.style.display = available.length ? 'flex' : 'none';
+
+    const listEl = document.getElementById('siteList');
+    if (!sites.length) {
+      listEl.innerHTML = '<div class="site-row"><span style="color:var(--muted)">No locked sites.</span></div>';
+      return;
+    }
+    listEl.innerHTML = sites
+      .map(s => `<div class="site-row"><span>${s}</span><button type="button" class="site-remove" onclick="startRemoveSite('${s}')">Remove</button></div>`)
+      .join('');
+  }
+
+  function startRemoveSite(domain) {
+    switchView('remove_site', domain);
+    setFeedback(`Solve to remove ${domain}.`, '');
+  }
+
+  async function addSiteDirect(domain) {
+    try {
+      const res = await fetch('/api/sites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setFeedback(data.message, 'ok');
+        await fetchState();
+        renderSites();
+      } else {
+        setFeedback(data.message, 'err');
+      }
+    } catch {
+      setFeedback('Could not reach Monolith service.', 'err');
+    }
+  }
+
+  async function addSiteSubmit(e) {
+    e.preventDefault();
+    const input = document.getElementById('domainInput');
+    const val = input.value.trim();
+    if (!val) return;
+    await addSiteDirect(val);
+    input.value = '';
+  }
+
+  function toggleNotes() {
+    notesMode = !notesMode;
+    document.getElementById('notesBtn').classList.toggle('active', notesMode);
+  }
+
+  function setFeedback(msg, kind) {
+    const el = document.getElementById('feedback');
+    el.textContent = msg;
+    el.className = 'feedback ' + (kind || '');
+  }
+
+  function pushHistory(b) {
+    b.history.push({ values: b.values.slice(), notes: b.notes.slice() });
+    if (b.history.length > 150) b.history.shift();
+  }
+
+  function undo() {
+    const ch = activeChallenge();
+    if (!ch) return;
+    const b = getBoardState(ch);
+    const prev = b.history.pop();
+    if (prev) {
+      b.values = prev.values;
+      b.notes = prev.notes;
+      persistBoard(ch);
+      renderBoard();
+    }
+  }
+
+  function enterDigit(d, forceNote = false) {
+    const ch = activeChallenge();
+    if (!ch || selectedIdx < 0 || selectedIdx >= 81) return;
+    if (ch.puzzle[selectedIdx] !== 0) return;
+
+    const b = getBoardState(ch);
+    pushHistory(b);
+
+    if (notesMode || forceNote) {
+      if (b.values[selectedIdx] !== 0) b.values[selectedIdx] = 0;
+      b.notes[selectedIdx] ^= (1 << d);
+    } else {
+      if (b.values[selectedIdx] === d) {
+        b.values[selectedIdx] = 0;
+      } else {
+        b.values[selectedIdx] = d;
+        b.notes[selectedIdx] = 0;
+        const r = Math.floor(selectedIdx / 9);
+        const c = selectedIdx % 9;
+        const br = Math.floor(r / 3) * 3;
+        const bc = Math.floor(c / 3) * 3;
+        const bit = ~(1 << d);
+        for (let k = 0; k < 9; k++) {
+          b.notes[r * 9 + k] &= bit;
+          b.notes[k * 9 + c] &= bit;
+          b.notes[(br + Math.floor(k / 3)) * 9 + (bc + (k % 3))] &= bit;
+        }
+      }
+    }
+    persistBoard(ch);
+    renderBoard();
+  }
+
+  function eraseSelected() {
+    const ch = activeChallenge();
+    if (!ch || selectedIdx < 0 || ch.puzzle[selectedIdx] !== 0) return;
+    const b = getBoardState(ch);
+    if (b.values[selectedIdx] === 0 && b.notes[selectedIdx] === 0) return;
+    pushHistory(b);
+    b.values[selectedIdx] = 0;
+    b.notes[selectedIdx] = 0;
+    persistBoard(ch);
+    renderBoard();
+  }
+
+  function clearUserEntries() {
+    const ch = activeChallenge();
+    if (!ch) return;
+    const b = getBoardState(ch);
+    pushHistory(b);
+    b.values = ch.puzzle.slice();
+    b.notes = new Array(81).fill(0);
+    persistBoard(ch);
+    renderBoard();
+  }
+
+  function computeConflicts(values, cages) {
+    const bad = new Array(81).fill(false);
+    for (let i = 0; i < 81; i++) {
+      const v = values[i];
+      if (!v) continue;
+      const r = Math.floor(i / 9);
+      const c = i % 9;
+      const br = Math.floor(r / 3) * 3;
+      const bc = Math.floor(c / 3) * 3;
+      for (let k = 0; k < 9; k++) {
+        const ri = r * 9 + k;
+        const ci = k * 9 + c;
+        const bi = (br + Math.floor(k / 3)) * 9 + (bc + (k % 3));
+        if (ri !== i && values[ri] === v) bad[i] = true;
+        if (ci !== i && values[ci] === v) bad[i] = true;
+        if (bi !== i && values[bi] === v) bad[i] = true;
+      }
+    }
+    if (cages && cages.length) {
+      for (const cage of cages) {
+        let sum = 0;
+        let full = true;
+        const seen = new Map();
+        for (const idx of cage.cells) {
+          const v = values[idx];
+          if (!v) { full = false; continue; }
+          sum += v;
+          if (seen.has(v)) {
+            bad[idx] = true;
+            bad[seen.get(v)] = true;
+          } else {
+            seen.set(v, idx);
+          }
+        }
+        if ((full && sum !== cage.sum) || sum > cage.sum) {
+          for (const idx of cage.cells) {
+            if (values[idx]) bad[idx] = true;
+          }
+        }
+      }
+    }
+    return bad;
+  }
+
+  function renderBoard() {
+    const ch = activeChallenge();
+    if (!ch) return;
+    const b = getBoardState(ch);
+    const gridEl = document.getElementById('grid');
+
+    const cellCage = new Array(81).fill(-1);
+    const cageFirstCell = new Map();
+    if (ch.cages && ch.cages.length) {
+      for (const cage of ch.cages) {
+        cageFirstCell.set(cage.cells[0], cage.sum);
+        for (const idx of cage.cells) cellCage[idx] = cage.id;
+      }
+    }
+
+    const conflicts = computeConflicts(b.values, ch.cages);
+    const selR = Math.floor(selectedIdx / 9);
+    const selC = selectedIdx % 9;
+    const selBox = Math.floor(selR / 3) * 3 + Math.floor(selC / 3);
+    const selVal = b.values[selectedIdx];
+
+    let html = '';
+    for (let i = 0; i < 81; i++) {
+      const r = Math.floor(i / 9);
+      const c = i % 9;
+      const box = Math.floor(r / 3) * 3 + Math.floor(c / 3);
+      const isGiven = ch.puzzle[i] !== 0;
+      const v = b.values[i];
+
+      const classes = ['cell', isGiven ? 'given' : 'user'];
+      if (i === selectedIdx) classes.push('selected');
+      else if (selVal && v === selVal) classes.push('same-val');
+      else if (r === selR || c === selC || box === selBox) classes.push('peer');
+      if (conflicts[i]) classes.push('conflict');
+
+      let inner = '';
+      if (cellCage[i] !== -1) {
+        const cid = cellCage[i];
+        const top = r === 0 || cellCage[(r - 1) * 9 + c] !== cid;
+        const bottom = r === 8 || cellCage[(r + 1) * 9 + c] !== cid;
+        const left = c === 0 || cellCage[r * 9 + (c - 1)] !== cid;
+        const right = c === 8 || cellCage[r * 9 + (c + 1)] !== cid;
+        inner += `<div class="cage-box ${top?'top':''} ${bottom?'bottom':''} ${left?'left':''} ${right?'right':''}"></div>`;
+        if (cageFirstCell.has(i)) {
+          inner += `<span class="cage-sum">${cageFirstCell.get(i)}</span>`;
+        }
+      }
+
+      if (v !== 0) {
+        inner += `<span class="val">${v}</span>`;
+      } else if (b.notes[i] !== 0) {
+        let nhtml = '<div class="notes">';
+        for (let d = 1; d <= 9; d++) {
+          const has = (b.notes[i] & (1 << d)) !== 0;
+          const m = has && selVal === d ? 'match-note' : '';
+          nhtml += `<span class="${m}">${has ? d : ''}</span>`;
+        }
+        nhtml += '</div>';
+        inner += nhtml;
+      }
+
+      html += `<div class="${classes.join(' ')}" data-r="${r}" data-c="${c}" onclick="selectCell(${i})">${inner}</div>`;
+    }
+
+    gridEl.innerHTML = html;
+    renderNumbar(b.values);
+  }
+
+  function renderNumbar(values) {
+    const counts = new Array(10).fill(0);
+    for (const v of values) if (v >= 1 && v <= 9) counts[v]++;
+    const el = document.getElementById('numbar');
+    let html = '';
+    for (let d = 1; d <= 9; d++) {
+      const rem = Math.max(0, 9 - counts[d]);
+      html += `<button class="num-btn ${rem === 0 ? 'done' : ''}" onclick="enterDigit(${d})">${d}<span class="rem">${rem}</span></button>`;
+    }
+    el.innerHTML = html;
+  }
+
+  function selectCell(idx) {
+    selectedIdx = idx;
+    renderBoard();
+  }
+
+  async function submitSolution() {
+    const ch = activeChallenge();
+    if (!ch) return;
+    const b = getBoardState(ch);
+
+    if (b.values.some(v => v === 0)) {
+      setFeedback('Fill all 81 cells first.', 'err');
+      return;
+    }
+
+    try {
+      const payload = { target: currentView, grid: b.values };
+      if (currentView === 'remove_site') payload.domain = pendingRemoveDomain;
+
+      const res = await fetch('/api/solve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (data.ok) {
+        localStorage.removeItem('monolith_board_' + ch.id);
+        delete boards[ch.id];
+        if (data.disabled) {
+          setFeedback('Monolith disabled. Reloading...', 'ok');
+          if (isInterceptedSite) {
+            setTimeout(() => window.location.reload(), 1400);
+          }
+        } else if (currentView === 'remove_site') {
+          setFeedback(data.message, 'ok');
+          await fetchState();
+          switchView('sites');
+        } else if (isInterceptedSite) {
+          setFeedback(`Unlocked for 15 minutes. Opening ${host}...`, 'ok');
+          setTimeout(() => window.location.reload(), 1000);
+        } else {
+          setFeedback('Unlocked for 15 minutes.', 'ok');
+          await fetchState();
+        }
+      } else {
+        setFeedback(data.message, 'err');
+      }
+    } catch {
+      setFeedback('Could not reach Monolith service.', 'err');
+    }
+  }
+
+  async function relockNow() {
+    try {
+      await fetch('/api/relock', { method: 'POST' });
+      await fetchState();
+    } catch {}
+  }
+
+  function formatTimer(sec) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  function syncUnlockedBar() {
+    if (!appState) return;
+    const bar = document.getElementById('unlockedBar');
+    if (!appState.locked && appState.remaining_seconds > 0) {
+      bar.style.display = 'flex';
+      document.getElementById('countdownText').textContent = formatTimer(appState.remaining_seconds);
+    } else {
+      bar.style.display = 'none';
+    }
+  }
+
+  async function fetchState() {
+    try {
+      const res = await fetch('/api/state');
+      const next = await res.json();
+      const prevId = activeChallenge()?.id;
+      appState = next;
+      syncUnlockedBar();
+      if (currentView === 'sites') {
+        renderSites();
+      } else if (prevId !== activeChallenge()?.id) {
+        renderBoard();
+      }
+    } catch {}
+  }
+
+  document.addEventListener('keydown', (e) => {
+    // Ignore puzzle hotkeys when typing in the domain input
+    if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+    if (currentView === 'sites') return;
+
+    if (e.ctrlKey && (e.key === 'z' || e.key === 'Z')) {
+      e.preventDefault();
+      undo();
+      return;
+    }
+    if (e.key === 'n' || e.key === 'N') {
+      e.preventDefault();
+      toggleNotes();
+      return;
+    }
+    if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') {
+      e.preventDefault();
+      eraseSelected();
+      return;
+    }
+    if (e.code && e.code.startsWith('Digit') && e.code.length === 6) {
+      const d = parseInt(e.code[5], 10);
+      if (d >= 1 && d <= 9) {
+        e.preventDefault();
+        enterDigit(d, e.shiftKey);
+        return;
+      }
+    }
+    if (e.key >= '1' && e.key <= '9') {
+      e.preventDefault();
+      enterDigit(parseInt(e.key, 10), e.shiftKey);
+      return;
+    }
+    const r = Math.floor(selectedIdx / 9);
+    const c = selectedIdx % 9;
+    if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+      e.preventDefault();
+      selectedIdx = ((r + 8) % 9) * 9 + c;
+      renderBoard();
+    } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+      e.preventDefault();
+      selectedIdx = ((r + 1) % 9) * 9 + c;
+      renderBoard();
+    } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+      e.preventDefault();
+      selectedIdx = r * 9 + ((c + 8) % 9);
+      renderBoard();
+    } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+      e.preventDefault();
+      selectedIdx = r * 9 + ((c + 1) % 9);
+      renderBoard();
+    }
+  });
+
+  fetchState().then(() => renderBoard());
+  setInterval(fetchState, 1000);
+</script>
+</body>
+</html>
