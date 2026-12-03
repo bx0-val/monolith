@@ -64,8 +64,7 @@
 
   body {
     display: flex;
-    align-items: center;
-    justify-content: center;
+    flex-direction: column;
     min-height: 100vh;
     padding: 24px 20px;
   }
@@ -73,6 +72,7 @@
   .shell {
     width: 100%;
     max-width: 516px;
+    margin: auto;
     display: flex;
     flex-direction: column;
     gap: 18px;
@@ -572,7 +572,6 @@
     // Desktop management app defaults directly to Sites (no unlock challenges until targeting a site)
     document.getElementById('navClassic').style.display = 'none';
     document.getElementById('navKiller').style.display = 'none';
-    try { window.resizeTo(640, 480); } catch {}
   }
 
   if (localStorage.getItem('monolith_theme') === 'dark') {

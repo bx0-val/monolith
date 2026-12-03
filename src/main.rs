@@ -26,22 +26,25 @@ fn open_app_window() {
         let profile_dir = std::env::var("LOCALAPPDATA")
             .map(|d| format!(r"{}\Monolith\ui-profile", d))
             .unwrap_or_else(|_| r"C:\ProgramData\Monolith\ui-profile".to_string());
+        let first_launch = !Path::new(&profile_dir).exists();
 
         for browser in browser_candidates {
-            if Path::new(browser).exists()
-                && Command::new(browser)
-                    .args([
-                        &format!("--app={}", url),
-                        &format!("--user-data-dir={}", profile_dir),
-                        "--window-size=640,480",
-                        "--no-first-run",
-                        "--no-default-browser-check",
-                        "--class=Monolith",
-                    ])
-                    .spawn()
-                    .is_ok()
-            {
-                return;
+            if Path::new(browser).exists() {
+                let mut cmd = Command::new(browser);
+                cmd.args([
+                    &format!("--app={}", url),
+                    &format!("--user-data-dir={}", profile_dir),
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--class=Monolith",
+                ]);
+                // Set clean default size on first launch; Edge/Chrome remembers user resizing afterwards
+                if first_launch {
+                    cmd.arg("--window-size=640,580");
+                }
+                if cmd.spawn().is_ok() {
+                    return;
+                }
             }
         }
         let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
