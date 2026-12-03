@@ -115,6 +115,8 @@ mod platform {
         "Enforces Ring-0 WFP & HTTPS takeover for distracting sites until a Diabolical Sudoku is solved.";
     const INSTALL_DIR: &str = r"C:\Program Files\Monolith";
     const INSTALL_EXE: &str = r"C:\Program Files\Monolith\monolith.exe";
+    const INSTALL_ICO: &str = r"C:\Program Files\Monolith\monolith.ico";
+    const ICON_BYTES: &[u8] = include_bytes!("../assets/monolith.ico");
 
     const HARDENED_SERVICE_SDDL: &str = "D:(A;;GA;;;SY)(A;;CCLCSWLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;AU)";
     const NORMAL_SERVICE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCSWLOCRRC;;;AU)";
@@ -234,6 +236,7 @@ mod platform {
             let default_sites = vec!["instagram.com".to_string(), "x.com".to_string()];
             let _ = tls::ensure_and_sign_leaf(true, &default_sites);
         }
+        let _ = fs::write(INSTALL_ICO, ICON_BYTES);
         let _ = install_start_menu_shortcut();
         Ok(())
     }
@@ -248,6 +251,7 @@ mod platform {
                 .to_string()
         };
 
+        let _ = fs::write(INSTALL_ICO, ICON_BYTES);
         let ps = format!(
             r#"$ws = New-Object -ComObject WScript.Shell;
 $paths = @(
@@ -260,6 +264,7 @@ foreach ($p in $paths) {{
         $s.TargetPath = '{}';
         $s.Arguments = 'ui';
         $s.WorkingDirectory = '{}';
+        $s.IconLocation = '{},0';
         $s.Description = 'Monolith — Sudoku Focus Gate';
         $s.WindowStyle = 7;
         $s.Save();
@@ -270,7 +275,8 @@ foreach ($p in $paths) {{
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("C:\\"))
                 .to_string_lossy()
-                .replace('\'', "''")
+                .replace('\'', "''"),
+            INSTALL_ICO.replace('\'', "''")
         );
 
         let status = Command::new("powershell")

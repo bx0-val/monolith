@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Monolith</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' fill='%23F6F3EC' stroke='%230D0D0C' stroke-width='4'/%3E%3Crect x='41.3' y='22.7' width='18.7' height='18.7' fill='%231052D6'/%3E%3Cpath d='M22.7 4V60M41.3 4V60M4 22.7H60M4 41.3H60' stroke='%230D0D0C' stroke-width='2.5'/%3E%3C/svg%3E" />
 <style>
   :root {
     --bg: #F6F3EC;
@@ -231,7 +232,7 @@
     z-index: 3;
   }
   .cell.conflict { background: var(--danger-bg); }
-  .cell.given .val { color: var(--ink); font-weight: 600; }
+  .cell.given .val { color: var(--ink); font-weight: 500; }
   .cell.user .val { color: var(--user-ink); font-weight: 500; }
   .cell.conflict .val { color: var(--danger); }
 
@@ -559,9 +560,15 @@
 
   const host = window.location.hostname.replace(/^www\./, '');
   const isInterceptedSite = host && host !== '127.0.0.1' && host !== 'localhost';
+  let initializedView = false;
+
   if (isInterceptedSite) {
     document.getElementById('siteHost').textContent = host;
     document.title = `Monolith · ${host}`;
+  } else {
+    // Desktop management app defaults directly to Sites (no unlock challenges until targeting a site)
+    document.getElementById('navClassic').style.display = 'none';
+    document.getElementById('navKiller').style.display = 'none';
   }
 
   if (localStorage.getItem('monolith_theme') === 'dark') {
@@ -1027,6 +1034,23 @@
       const prevId = activeChallenge()?.id;
       appState = next;
       syncUnlockedBar();
+
+      // In --no-ca mode on localhost, allow solving challenges directly in the app
+      if (!isInterceptedSite && appState.no_ca) {
+        document.getElementById('navClassic').style.display = '';
+        document.getElementById('navKiller').style.display = '';
+      }
+
+      if (!initializedView) {
+        initializedView = true;
+        if (!isInterceptedSite && !appState.no_ca) {
+          switchView('sites');
+        } else {
+          switchView('access_classic');
+        }
+        return;
+      }
+
       if (currentView === 'sites') {
         renderSites();
       } else if (prevId !== activeChallenge()?.id) {
@@ -1089,7 +1113,7 @@
     }
   });
 
-  fetchState().then(() => renderBoard());
+  fetchState();
   setInterval(fetchState, 1000);
 </script>
 </body>

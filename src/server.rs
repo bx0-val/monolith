@@ -14,6 +14,7 @@ use crate::tls;
 
 pub const BIND_ADDR: &str = "127.0.0.1:47391";
 const UI_HTML: &str = include_str!("ui.html");
+const FAVICON_ICO: &[u8] = include_bytes!("../assets/monolith.ico");
 
 pub type SharedTlsConfig = Arc<RwLock<Option<Arc<ServerConfig>>>>;
 
@@ -345,7 +346,7 @@ fn handle_stream<S: Read + Write>(
             );
         }
         ("GET", "/favicon.ico") => {
-            write_http_response(&mut stream, 204, "No Content", "image/x-icon", &[]);
+            write_http_response(&mut stream, 200, "OK", "image/x-icon", FAVICON_ICO);
         }
         ("GET", _) => {
             write_http_response(
