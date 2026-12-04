@@ -4,9 +4,9 @@
 
 # Monolith
 
-**A cross-platform, system-wide focus enforcer for Windows, macOS, and Linux that takes over distracting sites with a Diabolical Sudoku. No skip. No hints.**
+**A cross-platform, system-wide focus tool for Windows, macOS, and Linux that takes over distracting sites with an adaptive Sudoku. No skip.**
 
-Want 10 minutes on Instagram or X? Solve a puzzle at your current rank. Want 20 minutes? Beat a **Stretch** puzzle one tier above you to rank up. Want 30 minutes? Solve a 0-clue **Killer Sudoku**. Stuck? Click **Hint** to learn the exact human technique you're missing—never a raw answer dump.
+Want 10 minutes on Instagram, X, Reddit, YouTube, or any distracting site you add? Solve a puzzle at your current rank. Want 20 minutes? Beat a **Stretch** puzzle one tier above you to rank up. Want 30 minutes? Solve a 0-clue **Killer Sudoku**. Stuck? Click **Hint** to learn the exact human technique you're missing—never a raw answer dump.
 
 ---
 
@@ -18,11 +18,11 @@ Willpower is a depleting metabolic resource; **choice architecture** is not.
 
 Monolith applies three principles from cognitive psychology and attention economics:
 
-1. **The System 2 Circuit-Breaker:** A 23-clue Diabolical Sudoku or 0-clue Killer Sudoku cannot be solved on autopilot. The moment a distracting tab turns into a grid, your brain is forced into a metabolic handoff from System 1 to **System 2** (prefrontal working memory, deliberate constraint propagation). Half the time, by the second row, you realize you didn't actually want to scroll—you were just avoiding a hard thought—and you close the tab voluntarily.
+1. **The System 2 Circuit-Breaker:** A logic-graded Sudoku or 0-clue Killer Sudoku cannot be solved on autopilot. The moment a distracting tab turns into a grid, your brain is forced into a metabolic handoff from System 1 to **System 2** (prefrontal working memory, deliberate constraint propagation). Half the time, by the second row, you realize you didn't actually want to scroll—you were just avoiding a hard thought—and you close the tab voluntarily.
 2. **Asymmetric Friction (The Ratchet):** Every conventional site blocker fails for the same reason: if it is easy to configure, it is just as easy to disable when your discipline drops at 11 PM. Monolith splits the friction in two:
-   - **Zero friction to lock:** One-line install on Windows, macOS, or Linux. Adding any domain (`reddit.com`, `tiktok.com`, `youtube.com`) in the **Monolith** management app takes one click.
-   - **Diabolical friction to unlock or remove:** Earning access (15 min for Classic, 30 min for Killer), removing a site, or disabling Monolith all require solving a server-verified Diabolical Sudoku. No skip button. No hints.
-3. **Earned Dopamine Over Cheap Dopamine:** Infinite feeds flatten baseline motivation by delivering high-frequency stimulation with zero cognitive cost. Monolith does not lecture you, lock you out permanently, or sell you a subscription—it simply re-attaches effort to reward. If you want to check X, earn it with focused thought.
+   - **Zero friction to lock:** One-line install on Windows, macOS, or Linux. Adding any distracting domain (`reddit.com`, `tiktok.com`, `youtube.com`, or any custom site) in the **Monolith** management app takes one click.
+   - **High friction to unlock or remove:** Earning access (**10 min** at your current rank, **20 min** for a Stretch puzzle one tier up, **30 min** for Killer), removing a site, or disabling Monolith all require solving a server-verified Sudoku. No skip button—and if you're stuck, the built-in **Hint Coach** teaches you the next human deduction instead of spoiling the answer.
+3. **Earned Dopamine Over Cheap Dopamine:** Infinite feeds flatten baseline motivation by delivering high-frequency stimulation with zero cognitive cost. Monolith does not lecture you, lock you out permanently, or sell you a subscription—it simply re-attaches effort to reward. If you want to check X, Instagram, or Reddit, earn it with focused thought.
 
 ---
 
@@ -51,20 +51,21 @@ sudo ./target/release/monolith install   # or .\target\release\monolith.exe inst
 
 ## How It Works
 
-Monolith compiles to a single native Rust executable (`~1.2 MB`) and enforces at the OS kernel level on every platform:
+Monolith compiles to a single native Rust executable (`~1.2 MB`) and enforces system-wide on every platform using the OS firewall, `hosts`, and a background service:
 
 | Layer | Windows | macOS | Linux |
 |---|---|---|---|
-| **Kernel Packet Filter** | WFP (`tcpip.sys` / BFE, `0xFFFF` sublayer) | PF kernel anchor (`com.monolith`) | `nftables` (`table inet monolith`) |
+| **OS Firewall** | Windows Filtering Platform (WFP via BFE, `0xFFFF` sublayer) | PF anchor (`com.monolith`) | `nftables` (`table inet monolith`) |
 | **Active Socket Kill** | `SetTcpEntry` (`MIB_TCP_STATE_DELETE_TCB`) | `pfctl -k` state kill | Netfilter drop + DNS flush |
 | **Browser Takeover (`:443`)** | Local Root CA in `LocalMachine\Root` + Firefox policy | Local Root CA in `System.keychain` | System CA store + Chromium NSS DB |
-| **Root Daemon & Hardening** | `NT AUTHORITY\SYSTEM` service + hardened DACL (`sc stop` denied) | `launchd` LaunchDaemon (`KeepAlive` + `chflags uchg`) | `systemd` service (`Restart=always` + `chattr +i`) |
+| **System Service & Hardening** | `NT AUTHORITY\SYSTEM` service + hardened DACL (`sc stop` denied) | `launchd` LaunchDaemon (`KeepAlive` + `chflags uchg`) | `systemd` service (`Restart=always` + `chattr +i`) |
 | **State Protection** | `C:\ProgramData\Monolith` (`SYSTEM` ACL) | `/var/lib/monolith` (`0600 root`) | `/var/lib/monolith` (`0600 root`) |
 
-1. **Full Browser Tab Takeover:** Blocked domains resolve to loopback (`127.0.0.1` / `::1`) and load Monolith directly over HTTPS (`:443`) with zero certificate warnings. Solving the puzzle lifts the block and reloads the tab straight into the real site for 15 minutes.
-2. **Diabolical Puzzle Engine:**
-   - **Classic Diabolical:** Bitmask-verified unique solution graded by a human-logic solver; puzzles solvable by singles alone are rejected.
-   - **Killer Sudoku:** Contiguous cages (no repeated digits per cage) verified for uniqueness, targeting 0–4 given clues.
+1. **Full Browser Tab Takeover:** Blocked domains resolve to loopback (`127.0.0.1` / `::1`) and load Monolith directly over HTTPS (`:443`) with zero certificate warnings. Solving the puzzle lifts the block and reloads the tab straight into the real site for 10, 20, or 30 minutes depending on the mode you solved.
+2. **Adaptive Puzzle Engine & Hint Coach:**
+   - **Adaptive 4-Tier Rank:** Scales across 4 logic-graded tiers (from approachable up to Diabolical). Solve at your current rank for **10 min**, or beat a **Stretch** puzzle one tier up for **20 min** and a rank-up.
+   - **Killer Sudoku:** Contiguous sum cages (no repeated digits per cage) verified for uniqueness, targeting 0–4 given clues, worth **30 min** of access.
+   - **Hint Coach:** Teaches the exact human solving technique for the next step (never a raw answer dump).
    - **Server-side verification:** Solutions are never sent to the browser.
 
 ---
@@ -82,7 +83,7 @@ Monolith never phones home, contains zero telemetry, and generates its local Roo
 
 ## Clean Uninstall
 
-Open any blocked site (or `http://127.0.0.1:47391`), click **Turn off**, and solve the Final Gate Sudoku. Monolith cleanly removes all kernel firewall rules, restores `hosts`, deletes its local Root CA, and uninstalls its background service.
+Open any blocked site (or `http://127.0.0.1:47391`), click **Turn off**, and solve the Final Gate Sudoku. Monolith cleanly removes all OS firewall rules, restores `hosts`, deletes its local Root CA, and uninstalls its background service.
 
 ---
 

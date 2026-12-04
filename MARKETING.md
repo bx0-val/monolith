@@ -2,8 +2,8 @@
 
 ## Positioning
 - **Name:** Monolith
-- **One-liner:** A cross-platform (Windows, macOS, Linux) focus enforcer that replaces distracting sites with a Diabolical Sudoku. No skip.
-- **Core Thesis (The Ratchet):** Easy to lock, brutal to unlock. One click to install or add a site; a Tier-V Diabolical Sudoku to get 15 minutes of access, remove a site, or uninstall.
+- **One-liner:** A cross-platform (Windows, macOS, Linux), system-wide focus tool that replaces distracting sites with an adaptive Sudoku. No skip.
+- **Core Thesis (The Ratchet):** Easy to lock, hard to unlock. One click to install or add any distracting site; solve an adaptive Sudoku (10 min at your current rank, 20 min for a Stretch puzzle one tier up, 30 min for 0-clue Killer) to earn access, remove a site, or uninstall.
 - **Repo:** https://github.com/bx0-val/monolith
 
 ---
@@ -11,36 +11,38 @@
 ## 1. X / Twitter Launch Thread
 
 **Tweet 1 (Hook + screenshot/video of typing x.com -> turning into Monolith):**
-> I built a cross-platform app (Windows, macOS, Linux) that takes over instagram.com and x.com with a super difficult Sudoku.
+> I built a cross-platform, system-wide focus tool (Windows, macOS, Linux) that takes over any distracting site you add (X, Instagram, Reddit, YouTube, etc.) with an adaptive Sudoku.
 >
-> No skip button. No hints.
+> No skip button. Built-in Hint Coach teaches the technique instead of giving the answer.
 >
-> Classic Diabolical -> 15 min of access.
+> Current rank -> 10 min of access.
+> Stretch (1 tier up) -> 20 min + rank up.
 > 0-clue Killer Sudoku -> 30 min of access.
-> Want to turn it off -> another Diabolical Sudoku.
+> Want to turn it off -> solve another Sudoku.
 >
-> Enforces at the OS kernel firewall level (WFP / PF / nftables). Open source in Rust.
+> Enforces via the OS firewall (WFP / PF / nftables), `hosts`, and a background service. Open source in Rust.
 >
 > https://github.com/bx0-val/monolith
 
 **Tweet 2 (Psychology / Attention Economics + The Ratchet):**
 > Social feeds are engineered to hijack System 1—zero friction between impulse and cheap dopamine.
 >
-> A 23-clue Diabolical Sudoku forces a hard metabolic handoff to System 2 (prefrontal cortex). Half the time you realize you didn't even want to scroll and close the tab.
+> A logic-graded Sudoku forces a hard metabolic handoff to System 2 (prefrontal cortex). Half the time you realize you didn't even want to scroll and close the tab.
 >
-> And it works like a ratchet: 1 click to lock a site, a Tier-V Sudoku to unlock, remove a site, or turn it off.
+> And it works like a ratchet: 1 click to lock any site, a server-verified Sudoku to unlock, remove a site, or turn it off.
 
 **Tweet 3 (Technical flex that devs love):**
-> Under the hood it's a single ~1.2 MB Rust binary:
-> - Persistent Windows Filtering Platform (WFP) rules inside `tcpip.sys` (Ring 0)
-> - Local trusted TLS intercept on `:443` so https://x.com literally becomes the Sudoku tab
-> - Terminates active TCP sockets (`MIB_TCP_STATE_DELETE_TCB`) the second your 15 minutes expire
-> - Server-side solution verification (never sent to the browser)
+> Under the hood it's a single ~1.2 MB Rust binary running as a hardened system service:
+> - OS firewall rules (Windows WFP / macOS PF / Linux nftables) + `hosts` enforcement
+> - Local trusted TLS on loopback `:443` so blocked sites literally become the Sudoku tab (plus `--no-ca` block-only mode)
+> - Terminates active TCP sockets (`MIB_TCP_STATE_DELETE_TCB` / `pfctl -k`) the second your unlock timer expires
+> - Server-side solution verification (solutions are never sent to the browser)
 
 **Tweet 4 (Puzzle modes + CTA):**
-> Ships with two modes:
-> 1. Classic Diabolical Sudoku (21-26 clues, singles-only puzzles are rejected by the grader)
-> 2. 0-clue Killer Sudoku (dashed sum cages, guaranteed unique solution)
+> Ships with an adaptive 4-tier puzzle engine + Hint Coach:
+> 1. Classic Sudoku (scales across 4 tiers -> 10 min at your rank, 20 min + rank-up on Stretch)
+> 2. 0-clue Killer Sudoku (dashed sum cages, guaranteed unique solution -> 30 min)
+> 3. Hint Coach (explains the exact human deduction you're missing—never a raw answer dump)
 >
 > One-line install:
 > Windows: `irm https://raw.githubusercontent.com/bx0-val/monolith/main/install.ps1 | iex`
@@ -53,44 +55,44 @@
 ## 2. Hacker News (Show HN)
 
 **Title:**
-`Show HN: Monolith – A Windows WFP blocker that gates X and Instagram behind Diabolical Sudoku`
+`Show HN: Monolith – System-wide focus tool that gates distracting sites behind adaptive Sudoku`
 
 **Body:**
 Hi HN,
 
 I built Monolith because every browser extension blocker I tried took 3 seconds to disable in a moment of weakness.
 
-Monolith is a single-binary Rust utility for Windows that runs as a hardened `NT AUTHORITY\SYSTEM` service:
+Monolith is a cross-platform, single-binary Rust tool (Windows, macOS, Linux) that runs as a hardened system service (`NT AUTHORITY\SYSTEM` on Windows, `launchd` on macOS, `systemd` on Linux):
 
-- **Ring-0 enforcement:** Uses the Windows Filtering Platform (WFP) with persistent sublayers (`0xFFFF`) to block resolved IPs in `tcpip.sys`, plus `hosts` enforcement and `SetTcpEntry` (`MIB_TCP_STATE_DELETE_TCB`) to kill open TCP connections when an unlock timer expires.
-- **Browser takeover:** Redirects blocked domains to loopback and serves an archival paper-and-ink Sudoku directly over HTTPS (`:443`) using a locally generated Root CA (installed in `LocalMachine\Root` + Firefox enterprise roots policy). Solving the puzzle lifts the lock and reloads the tab into the real site for 15 minutes.
-- **Asymmetric friction (ratchet):** Adding a new domain in the Sites tab is instant (and hot-reloads the local leaf TLS cert). Removing a site or uninstalling Monolith requires solving a separate Tier-V Diabolical Sudoku. The service DACL strips `SERVICE_STOP` and `DELETE` from Admins/Users, and `state.json` is locked to `SYSTEM`.
-- **Puzzle engine:** Generates guaranteed-unique Diabolical Classic Sudokus (graded to reject singles-only puzzles) and 0-clue Killer Sudokus in a few milliseconds. Solutions are verified strictly server-side.
+- **OS firewall enforcement:** Configures persistent OS firewall rules (Windows Filtering Platform via the Base Filtering Engine, macOS PF anchor, Linux `nftables`) to block resolved IPs of locked sites, paired with `hosts` enforcement and active TCP socket termination (`SetTcpEntry` / `pfctl -k`) when an unlock timer expires.
+- **Browser takeover (optional):** Redirects blocked domains to loopback and serves an archival paper-and-ink Sudoku directly over HTTPS (`:443`) using a locally generated per-device Root CA (or install with `--no-ca` for block-only mode). Solving the puzzle lifts the lock and reloads the tab into the real site for 10, 20, or 30 minutes.
+- **Asymmetric friction (ratchet):** Adding any distracting domain (`reddit.com`, `youtube.com`, `x.com`, etc.) in the Sites tab is instant (and hot-reloads the local leaf TLS cert). Removing a site or uninstalling Monolith requires solving a separate Sudoku. Service hardening prevents casual stop commands, and `state.json` is locked to `SYSTEM` / `root`.
+- **Adaptive 4-tier puzzle engine & Hint Coach:** Generates guaranteed-unique Classic Sudokus across 4 logic-graded tiers (**10 min** at your current rank, **20 min** for a Stretch puzzle one tier up to rank up) and 0-clue Killer Sudokus (**30 min**). Includes a **Hint Coach** that explains the next human solving technique without spoiling the answer. Solutions are verified strictly server-side.
 
 Repo (MIT): https://github.com/bx0-val/monolith
 
-Happy to answer questions about the WFP/TLS architecture or the Sudoku generator.
+Happy to answer questions about the OS firewall/TLS architecture or the Sudoku generator.
 
 ---
 
 ## 3. Reddit (`r/productivity`, `r/getdisciplined`, `r/rust`, `r/selfhosted`)
 
 **Title (`r/productivity` / `r/getdisciplined`):**
-`I made a free Windows app that forces me to solve a Diabolical Sudoku every time I open Instagram or X (and another one to turn it off)`
+`I made a free, open-source app that forces me to solve a Sudoku every time I open a distracting site (and another one to turn it off)`
 
 **Body:**
 I realized I couldn't trust myself with Chrome extensions because I'd just toggle them off in 2 seconds.
 
-So I built **Monolith** (free, open-source, Windows).
+So I built **Monolith** (free, open-source, Windows / macOS / Linux).
 
-Whenever I type `instagram.com` or `x.com` in any browser, the tab itself turns into a clean, minimalist Diabolical Sudoku (Classic or 0-clue Killer Sudoku). No skip button, no hints. If I solve it, I get 15 minutes of access, and then it locks again automatically.
+Whenever I open a blocked site (`instagram.com`, `x.com`, `reddit.com`, `youtube.com`, or any site I add) in any browser, the tab itself turns into a clean, minimalist Sudoku. No skip button—if I'm stuck, the built-in **Hint Coach** teaches me the exact solving technique instead of dumping the answer. Solve at my current rank for **10 minutes**, beat a **Stretch** puzzle one tier up for **20 minutes** and a rank-up, or tackle a **0-clue Killer Sudoku** for **30 minutes**, and then it locks again automatically.
 
 The key design idea is **asymmetric friction**:
-- Adding any distracting site (`reddit.com`, `tiktok.com`, `youtube.com`) takes 1 click.
-- Removing a site or turning Monolith off requires solving another super-difficult Sudoku.
-- You can't just close it in Task Manager or stop the service—it enforces at the Windows kernel firewall (WFP) level.
+- Adding any distracting site (`reddit.com`, `tiktok.com`, `youtube.com`, etc.) takes 1 click.
+- Removing a site or turning Monolith off requires solving another Sudoku.
+- You can't just close it in Task Manager or stop the service—it enforces system-wide using the OS firewall (WFP / PF / nftables), `hosts`, and a hardened background service.
 
-Usually by the time I look at a 23-clue Sudoku, I realize I didn't actually want to scroll Instagram anyway and go back to work.
+Usually by the time I look at the grid, I realize I didn't actually want to scroll anyway and go back to work.
 
 GitHub (open source, 1-line install): https://github.com/bx0-val/monolith
 
@@ -99,6 +101,6 @@ GitHub (open source, 1-line install): https://github.com/bx0-val/monolith
 ## 4. Product Hunt
 
 - **Name:** Monolith
-- **Tagline:** Earn your dopamine. Block distracting sites behind Diabolical Sudoku.
+- **Tagline:** Earn your dopamine. Block distracting sites behind adaptive Sudoku.
 - **Topics:** Productivity, Open Source, Developer Tools, Focus
-- **Description:** Monolith is a system-wide Windows focus enforcer built in Rust. When you open Instagram, X, or any site you add, the browser tab becomes a clean Diabolical Classic or Killer Sudoku. Solve it for 15 minutes of access. Adding sites is instant; removing a site or disabling Monolith requires solving another Diabolical Sudoku.
+- **Description:** Monolith is a cross-platform, system-wide focus tool built in Rust (Windows, macOS, Linux). When you open Instagram, X, Reddit, YouTube, or any distracting site you add, the browser tab becomes a clean, adaptive Sudoku. Solve at your current rank for 10 minutes, beat a Stretch puzzle one tier up for 20 minutes and a rank-up, or solve a 0-clue Killer Sudoku for 30 minutes—with a built-in Hint Coach that teaches techniques instead of spoiling answers. Adding sites is instant; removing a site or disabling Monolith requires solving another Sudoku.

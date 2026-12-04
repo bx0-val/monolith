@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -9,6 +11,36 @@ use crate::state::AppState;
 use crate::tls;
 
 pub const SERVICE_NAME: &str = "MonolithGuard";
+const ROLLING_IP_TTL: Duration = Duration::from_secs(45 * 60);
+const LOCK_RETRY_ERROR_BACKOFF: Duration = Duration::from_secs(30);
+
+fn merge_rolling_ips(
+    cache: &mut HashMap<IpAddr, Instant>,
+    v4_ips: Vec<Ipv4Addr>,
+    v6_ips: Vec<Ipv6Addr>,
+) {
+    let now = Instant::now();
+    for ip in v4_ips {
+        cache.insert(IpAddr::V4(ip), now);
+    }
+    for ip in v6_ips {
+        cache.insert(IpAddr::V6(ip), now);
+    }
+    cache.retain(|_, ts| ts.elapsed() < ROLLING_IP_TTL);
+}
+
+fn snapshot_rolling_ips(cache: &mut HashMap<IpAddr, Instant>) -> (Vec<Ipv4Addr>, Vec<Ipv6Addr>) {
+    cache.retain(|_, ts| ts.elapsed() < ROLLING_IP_TTL);
+    let mut v4 = Vec::new();
+    let mut v6 = Vec::new();
+    for &ip in cache.keys() {
+        match ip {
+            IpAddr::V4(addr) => v4.push(addr),
+            IpAddr::V6(addr) => v6.push(addr),
+        }
+    }
+    (v4, v6)
+}
 
 /// Shared daemon runner used across Windows Service, macOS LaunchDaemon, Linux systemd, and dev mode
 pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
@@ -26,54 +58,157 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
         let st = state.lock().unwrap();
         st.data.blocked_sites.clone()
     };
-    let mut cached_ips = blocker::resolve_blocked_ips(&initial_sites);
+    let mut rolling_ips: HashMap<IpAddr, Instant> = HashMap::new();
+    let (init_v4, init_v6) = blocker::resolve_blocked_ips(&initial_sites);
+    merge_rolling_ips(&mut rolling_ips, init_v4, init_v6);
     let mut last_dns_refresh = Instant::now();
     let mut was_locked: Option<bool> = None;
     let mut last_sites_version: u64 = 0;
+    let mut last_lock_retry: Option<Instant> = None;
 
     while !stop_flag.load(Ordering::Relaxed) {
         if disable_triggered.load(Ordering::Relaxed) {
             if is_service {
                 uninstall_from_within_service();
             } else {
-                blocker::cleanup_all_enforcement();
+                let report = blocker::cleanup_all_enforcement();
+                if let Some(ref err) = report.last_error {
+                    eprintln!("cleanup_all_enforcement error: {}", err);
+                }
+                let mut st = state.lock().unwrap();
+                st.update_enforcement(report);
             }
             thread::sleep(Duration::from_millis(600));
             stop_flag.store(true, Ordering::Relaxed);
             break;
         }
 
-        let (is_locked, sites, sites_version) = {
+        let (
+            mut is_locked,
+            mut sites,
+            sites_version,
+            mut unlock_needs_retry,
+            mut wfp_active,
+            mut has_last_error,
+        ) = {
             let mut st = state.lock().unwrap();
             let locked = st.check_timer_and_lock_state();
-            (locked, st.data.blocked_sites.clone(), st.sites_version)
+            let retry = st.enforcement.last_error.is_some()
+                || st.enforcement.wfp_active
+                || st.enforcement.hosts_active;
+            (
+                locked,
+                st.data.blocked_sites.clone(),
+                st.sites_version,
+                retry,
+                st.enforcement.wfp_active,
+                st.enforcement.last_error.is_some(),
+            )
         };
 
         let sites_changed = sites_version != last_sites_version;
-        if sites_changed || last_dns_refresh.elapsed() >= Duration::from_secs(60) {
-            let fresh = blocker::resolve_blocked_ips(&sites);
-            if !fresh.0.is_empty() || !fresh.1.is_empty() || sites.is_empty() {
-                cached_ips = fresh;
-            }
+        let transitioning_to_lock = is_locked && was_locked == Some(false);
+        let mut dns_refreshed = false;
+
+        if sites_changed {
+            // Clear rolling cache on site list edits so removed sites are immediately unblocked.
+            rolling_ips.clear();
+        }
+
+        if is_locked
+            && (sites_changed
+                || transitioning_to_lock
+                || last_dns_refresh.elapsed() >= Duration::from_secs(60))
+        {
+            // When transitioning from unlocked -> locked, hosts is still clear so system DNS
+            // captures the browser's exact ISP/GeoDNS CDN edge IPs right before re-locking.
+            let include_system_dns = transitioning_to_lock;
+            let (fresh_v4, fresh_v6) =
+                blocker::resolve_blocked_ips_with_system(&sites, include_system_dns);
+            merge_rolling_ips(&mut rolling_ips, fresh_v4, fresh_v6);
             last_dns_refresh = Instant::now();
             last_sites_version = sites_version;
+            dns_refreshed = true;
+
+            // Re-check lock state AFTER slow DNS resolution so an unlock via /api/solve
+            // during DNS refresh is never overwritten by a stale re-lock.
+            let mut st = state.lock().unwrap();
+            is_locked = st.check_timer_and_lock_state();
+            sites = st.data.blocked_sites.clone();
+            unlock_needs_retry = st.enforcement.last_error.is_some()
+                || st.enforcement.wfp_active
+                || st.enforcement.hosts_active;
+            wfp_active = st.enforcement.wfp_active;
+            has_last_error = st.enforcement.last_error.is_some();
         }
 
         if is_locked {
+            // Merge any IPs resolved by unlocked passthrough so every IP touched during unlock
+            // is guaranteed to be blocked on re-lock.
+            let (pt_v4, pt_v6) =
+                blocker::recent_passthrough_ips_for_sites(&sites, ROLLING_IP_TTL);
+            let had_new_pt = pt_v4
+                .iter()
+                .any(|ip| !rolling_ips.contains_key(&IpAddr::V4(*ip)))
+                || pt_v6
+                    .iter()
+                    .any(|ip| !rolling_ips.contains_key(&IpAddr::V6(*ip)));
+            merge_rolling_ips(&mut rolling_ips, pt_v4, pt_v6);
+
+            let lock_needs_retry = !wfp_active
+                && (!has_last_error
+                    || last_lock_retry
+                        .map(|t| t.elapsed() >= LOCK_RETRY_ERROR_BACKOFF)
+                        .unwrap_or(true));
+
             if was_locked != Some(true)
                 || sites_changed
-                || last_dns_refresh.elapsed() < Duration::from_secs(4)
+                || dns_refreshed
+                || had_new_pt
+                || lock_needs_retry
             {
-                let report = blocker::apply_lock(&sites, &cached_ips.0, &cached_ips.1);
-                let mut st = state.lock().unwrap();
-                st.update_enforcement(report);
+                let (v4_list, v6_list) = snapshot_rolling_ips(&mut rolling_ips);
+                let report = blocker::apply_lock(&sites, &v4_list, &v6_list);
+                if report.wfp_active {
+                    last_lock_retry = None;
+                } else {
+                    last_lock_retry = Some(Instant::now());
+                }
+                let unlocked_mid_lock = {
+                    let mut st = state.lock().unwrap();
+                    if !st.check_timer_and_lock_state() {
+                        true
+                    } else {
+                        st.update_enforcement(report);
+                        false
+                    }
+                };
+                if unlocked_mid_lock {
+                    let unlock_report = blocker::apply_unlock();
+                    let mut st = state.lock().unwrap();
+                    st.update_enforcement(unlock_report);
+                    is_locked = false;
+                }
             } else {
                 let _ = blocker::enforce_hosts(true, &sites);
+                let unlocked_mid_hosts = {
+                    let mut st = state.lock().unwrap();
+                    !st.check_timer_and_lock_state()
+                };
+                if unlocked_mid_hosts {
+                    let unlock_report = blocker::apply_unlock();
+                    let mut st = state.lock().unwrap();
+                    st.update_enforcement(unlock_report);
+                    is_locked = false;
+                }
             }
-        } else if was_locked != Some(false) {
-            let report = blocker::apply_unlock();
-            let mut st = state.lock().unwrap();
-            st.update_enforcement(report);
+        } else {
+            last_lock_retry = None;
+            if was_locked != Some(false) || unlock_needs_retry {
+                let report = blocker::apply_unlock();
+                let mut st = state.lock().unwrap();
+                st.update_enforcement(report);
+            }
         }
 
         was_locked = Some(is_locked);
@@ -299,7 +434,10 @@ foreach ($p in $paths) {{
     }
 
     pub fn uninstall_from_within_service() {
-        blocker::cleanup_all_enforcement();
+        let report = blocker::cleanup_all_enforcement();
+        if let Some(ref err) = report.last_error {
+            eprintln!("uninstall cleanup error: {}", err);
+        }
         tls::remove_local_ca();
 
         unsafe {
@@ -445,7 +583,10 @@ mod platform {
     }
 
     pub fn uninstall_from_within_service() {
-        blocker::cleanup_all_enforcement();
+        let report = blocker::cleanup_all_enforcement();
+        if let Some(ref err) = report.last_error {
+            eprintln!("uninstall cleanup error: {}", err);
+        }
         tls::remove_local_ca();
         let _ = Command::new("chflags").args(["nouchg", PLIST_PATH]).output();
         let _ = fs::remove_file(PLIST_PATH);
@@ -527,7 +668,10 @@ WantedBy=multi-user.target\n";
     }
 
     pub fn uninstall_from_within_service() {
-        blocker::cleanup_all_enforcement();
+        let report = blocker::cleanup_all_enforcement();
+        if let Some(ref err) = report.last_error {
+            eprintln!("uninstall cleanup error: {}", err);
+        }
         tls::remove_local_ca();
         let _ = Command::new("chattr").args(["-i", UNIT_PATH]).output();
         let _ = Command::new("systemctl")
