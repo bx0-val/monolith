@@ -54,6 +54,7 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
         Arc::clone(&stop_flag),
     );
 
+    let no_ca = tls::is_no_ca_mode(is_service);
     let initial_sites = {
         let st = state.lock().unwrap();
         st.data.blocked_sites.clone()
@@ -92,10 +93,10 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
             mut has_last_error,
         ) = {
             let mut st = state.lock().unwrap();
-            let locked = st.check_timer_and_lock_state();
+            let locked = st.tick_session().is_locked();
             let retry = st.enforcement.last_error.is_some()
                 || st.enforcement.wfp_active
-                || st.enforcement.hosts_active;
+                || (no_ca && st.enforcement.hosts_active);
             (
                 locked,
                 st.data.blocked_sites.clone(),
@@ -120,9 +121,9 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
                 || transitioning_to_lock
                 || last_dns_refresh.elapsed() >= Duration::from_secs(60))
         {
-            // When transitioning from unlocked -> locked, hosts is still clear so system DNS
+            // When transitioning from unlocked -> locked in --no-ca mode, hosts is clear so system DNS
             // captures the browser's exact ISP/GeoDNS CDN edge IPs right before re-locking.
-            let include_system_dns = transitioning_to_lock;
+            let include_system_dns = transitioning_to_lock && no_ca;
             let (fresh_v4, fresh_v6) =
                 blocker::resolve_blocked_ips_with_system(&sites, include_system_dns);
             merge_rolling_ips(&mut rolling_ips, fresh_v4, fresh_v6);
@@ -130,14 +131,14 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
             last_sites_version = sites_version;
             dns_refreshed = true;
 
-            // Re-check lock state AFTER slow DNS resolution so an unlock via /api/solve
+            // Re-check lock state AFTER slow DNS resolution so an unlock via /api/solve or /api/use-bank
             // during DNS refresh is never overwritten by a stale re-lock.
             let mut st = state.lock().unwrap();
-            is_locked = st.check_timer_and_lock_state();
+            is_locked = st.tick_session().is_locked();
             sites = st.data.blocked_sites.clone();
             unlock_needs_retry = st.enforcement.last_error.is_some()
                 || st.enforcement.wfp_active
-                || st.enforcement.hosts_active;
+                || (no_ca && st.enforcement.hosts_active);
             wfp_active = st.enforcement.wfp_active;
             has_last_error = st.enforcement.last_error.is_some();
         }
@@ -176,7 +177,7 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
                 }
                 let unlocked_mid_lock = {
                     let mut st = state.lock().unwrap();
-                    if !st.check_timer_and_lock_state() {
+                    if !st.tick_session().is_locked() {
                         true
                     } else {
                         st.update_enforcement(report);
@@ -184,7 +185,7 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
                     }
                 };
                 if unlocked_mid_lock {
-                    let unlock_report = blocker::apply_unlock();
+                    let unlock_report = blocker::apply_unlock_for_mode(!no_ca);
                     let mut st = state.lock().unwrap();
                     st.update_enforcement(unlock_report);
                     is_locked = false;
@@ -193,10 +194,10 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
                 let _ = blocker::enforce_hosts(true, &sites);
                 let unlocked_mid_hosts = {
                     let mut st = state.lock().unwrap();
-                    !st.check_timer_and_lock_state()
+                    !st.tick_session().is_locked()
                 };
                 if unlocked_mid_hosts {
-                    let unlock_report = blocker::apply_unlock();
+                    let unlock_report = blocker::apply_unlock_for_mode(!no_ca);
                     let mut st = state.lock().unwrap();
                     st.update_enforcement(unlock_report);
                     is_locked = false;
@@ -205,14 +206,21 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
         } else {
             last_lock_retry = None;
             if was_locked != Some(false) || unlock_needs_retry {
-                let report = blocker::apply_unlock();
+                let report = blocker::apply_unlock_for_mode(!no_ca);
                 let mut st = state.lock().unwrap();
                 st.update_enforcement(report);
             }
         }
 
         was_locked = Some(is_locked);
-        thread::sleep(Duration::from_secs(2));
+        let sleep_secs = if is_locked { 2 } else { 1 };
+        thread::sleep(Duration::from_secs(sleep_secs));
+    }
+
+    if !disable_triggered.load(Ordering::Relaxed) {
+        if let Ok(mut st) = state.lock() {
+            st.pause_and_bank();
+        }
     }
 }
 

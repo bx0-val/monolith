@@ -940,13 +940,17 @@ mod platform {
         report
     }
 
-    pub fn apply_unlock() -> EnforcementReport {
+    pub fn apply_unlock_for_mode(keep_hosts: bool) -> EnforcementReport {
         let mut report = EnforcementReport::default();
-        match enforce_hosts_inner(false, &[]) {
-            Ok(_) => report.hosts_active = false,
-            Err(e) => {
-                report.hosts_active = true;
-                append_error(&mut report.last_error, e);
+        if keep_hosts {
+            report.hosts_active = true;
+        } else {
+            match enforce_hosts_inner(false, &[]) {
+                Ok(_) => report.hosts_active = false,
+                Err(e) => {
+                    report.hosts_active = true;
+                    append_error(&mut report.last_error, e);
+                }
             }
         }
 
@@ -1002,7 +1006,9 @@ mod platform {
                 );
             }
         }
-        flush_dns_cache();
+        if !keep_hosts {
+            flush_dns_cache();
+        }
         report
     }
 
@@ -1193,13 +1199,17 @@ mod platform {
         report
     }
 
-    pub fn apply_unlock() -> EnforcementReport {
+    pub fn apply_unlock_for_mode(keep_hosts: bool) -> EnforcementReport {
         let mut report = EnforcementReport::default();
-        match enforce_hosts_inner(false, &[]) {
-            Ok(_) => report.hosts_active = false,
-            Err(e) => {
-                report.hosts_active = true;
-                append_error(&mut report.last_error, e);
+        if keep_hosts {
+            report.hosts_active = true;
+        } else {
+            match enforce_hosts_inner(false, &[]) {
+                Ok(_) => report.hosts_active = false,
+                Err(e) => {
+                    report.hosts_active = true;
+                    append_error(&mut report.last_error, e);
+                }
             }
         }
         match Command::new("pfctl")
@@ -1223,12 +1233,14 @@ mod platform {
                 append_error(&mut report.last_error, format!("pfctl spawn failed: {}", e));
             }
         }
-        flush_dns_cache();
+        if !keep_hosts {
+            flush_dns_cache();
+        }
         report
     }
 
     pub fn cleanup_all_enforcement() -> EnforcementReport {
-        let mut report = apply_unlock();
+        let mut report = apply_unlock_for_mode(false);
         if let Err(e) = fs::remove_file(PF_ANCHOR_FILE) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 append_error(
@@ -1314,13 +1326,17 @@ mod platform {
         report
     }
 
-    pub fn apply_unlock() -> EnforcementReport {
+    pub fn apply_unlock_for_mode(keep_hosts: bool) -> EnforcementReport {
         let mut report = EnforcementReport::default();
-        match enforce_hosts_inner(false, &[]) {
-            Ok(_) => report.hosts_active = false,
-            Err(e) => {
-                report.hosts_active = true;
-                append_error(&mut report.last_error, e);
+        if keep_hosts {
+            report.hosts_active = true;
+        } else {
+            match enforce_hosts_inner(false, &[]) {
+                Ok(_) => report.hosts_active = false,
+                Err(e) => {
+                    report.hosts_active = true;
+                    append_error(&mut report.last_error, e);
+                }
             }
         }
         match Command::new("nft")
@@ -1349,12 +1365,14 @@ mod platform {
                 append_error(&mut report.last_error, format!("nft spawn failed: {}", e));
             }
         }
-        flush_dns_cache();
+        if !keep_hosts {
+            flush_dns_cache();
+        }
         report
     }
 
     pub fn cleanup_all_enforcement() -> EnforcementReport {
-        apply_unlock()
+        apply_unlock_for_mode(false)
     }
 }
 
@@ -1367,9 +1385,14 @@ pub fn apply_lock(sites: &[String], v4_ips: &[Ipv4Addr], v6_ips: &[Ipv6Addr]) ->
     platform::apply_lock(sites, v4_ips, v6_ips)
 }
 
-pub fn apply_unlock() -> EnforcementReport {
+pub fn apply_unlock_for_mode(keep_hosts: bool) -> EnforcementReport {
     let _guard = enforcement_lock();
-    platform::apply_unlock()
+    platform::apply_unlock_for_mode(keep_hosts)
+}
+
+#[allow(dead_code)]
+pub fn apply_unlock() -> EnforcementReport {
+    apply_unlock_for_mode(false)
 }
 
 pub fn cleanup_all_enforcement() -> EnforcementReport {

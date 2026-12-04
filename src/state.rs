@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::blocker::EnforcementReport;
 use crate::sudoku::{
@@ -13,6 +15,18 @@ use crate::sudoku::{
 pub const STANDARD_UNLOCK_SECS: u64 = 10 * 60; // 10 minutes (current rank)
 pub const STRETCH_UNLOCK_SECS: u64 = 20 * 60;  // 20 minutes (+1 tier stretch)
 pub const KILLER_UNLOCK_SECS: u64 = 30 * 60;   // 30 minutes (Killer Sudoku)
+pub const MAX_BANKED_SECONDS: u64 = 4 * 60 * 60; // 4 hour cap (14,400s)
+
+const MAX_SINGLE_TICK_DRAIN_SECS: u64 = 15;
+const PERIODIC_SAVE_SECS: u64 = 10;
+const ACTIVITY_WINDOW_SECS: u64 = 10;
+const MEANINGFUL_BYTES_PER_WINDOW: u64 = 24 * 1024;
+const MEANINGFUL_CONNS_PER_WINDOW: u64 = 3;
+const TAB_CLOSED_IDLE_SECS: u64 = 20;
+const TAB_CLOSED_MAX_REFUND_SECS: u64 = 20;
+const BG_TAB_IDLE_SECS: u64 = 60;
+const BG_TAB_MAX_REFUND_SECS: u64 = 30;
+const MIN_VISITED_SESSION_CHARGE_SECS: u64 = 10;
 
 fn default_sites() -> Vec<String> {
     vec!["instagram.com".to_string(), "x.com".to_string()]
@@ -34,7 +48,10 @@ pub struct PuzzleDraft {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedState {
+    #[serde(default)]
     pub unlocked_until: u64,
+    #[serde(default)]
+    pub banked_seconds: u64,
     #[serde(default = "default_sites")]
     pub blocked_sites: Vec<String>,
     #[serde(default = "default_skill_tier")]
@@ -52,17 +69,86 @@ pub struct PersistedState {
     pub unlock_sessions: u64,
 }
 
+#[derive(Debug, Default)]
+pub struct TrafficMeter {
+    pub total_bytes: AtomicU64,
+    pub total_conns: AtomicU64,
+    pub active_conns: AtomicUsize,
+}
+
+impl TrafficMeter {
+    pub fn snapshot(&self) -> (u64, u64, usize) {
+        (
+            self.total_bytes.load(Ordering::Relaxed),
+            self.total_conns.load(Ordering::Relaxed),
+            self.active_conns.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn record_bytes(&self, n: u64) {
+        self.total_bytes.fetch_add(n, Ordering::Relaxed);
+    }
+
+    pub fn record_conn_open(&self) {
+        self.total_conns.fetch_add(1, Ordering::Relaxed);
+        self.active_conns.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_conn_close(&self) {
+        self.active_conns.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveSession {
+    pub last_tick: Instant,
+    pub last_persisted: Instant,
+    #[allow(dead_code)]
+    pub started_at: Instant,
+    pub session_initial_bank: u64,
+    pub net_drained: u64,
+    pub saw_passthrough: bool,
+    pub last_meaningful_activity: Instant,
+    pub zero_conns_since: Option<Instant>,
+    pub window_start: Instant,
+    pub window_start_bytes: u64,
+    pub window_start_conns: u64,
+    pub session_start_bytes: u64,
+    pub session_start_conns: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionTick {
+    Locked,
+    Active,
+    Expired,
+    AutoBankedSleep,
+    AutoBankedIdle { refunded_secs: u64 },
+}
+
+impl SessionTick {
+    pub fn is_locked(self) -> bool {
+        !matches!(self, SessionTick::Active)
+    }
+}
+
 pub struct AppState {
     pub data: PersistedState,
     pub state_path: PathBuf,
     pub is_service: bool,
     pub enforcement: EnforcementReport,
     pub sites_version: u64,
+    pub active_session: Option<ActiveSession>,
+    pub locked_flag: Arc<AtomicBool>,
+    pub traffic_meter: Arc<TrafficMeter>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PublicStateResponse {
     pub locked: bool,
+    pub session_active: bool,
+    pub banked_seconds: u64,
+    pub auto_bank_active: bool,
     pub remaining_seconds: u64,
     pub is_service: bool,
     pub no_ca: bool,
@@ -132,6 +218,16 @@ pub fn normalize_domain(raw: &str) -> Result<String, String> {
 }
 
 impl AppState {
+    fn migrate_persisted_state(data: &mut PersistedState, now: u64) {
+        if data.banked_seconds == 0 && data.unlocked_until > now {
+            data.banked_seconds = (data.unlocked_until - now).min(MAX_BANKED_SECONDS);
+        }
+        if data.unlocked_until != 0 {
+            data.unlocked_until = 0;
+        }
+        data.banked_seconds = data.banked_seconds.min(MAX_BANKED_SECONDS);
+    }
+
     pub fn load_or_init(is_service: bool) -> Self {
         let state_path = if is_service {
             #[cfg(windows)]
@@ -144,11 +240,13 @@ impl AppState {
             std::env::temp_dir().join("monolith-dev-state.json")
         };
 
-        let data = if let Ok(raw) = fs::read_to_string(&state_path) {
+        let mut data = if let Ok(raw) = fs::read_to_string(&state_path) {
             serde_json::from_str::<PersistedState>(&raw).unwrap_or_else(|_| Self::fresh_state())
         } else {
             Self::fresh_state()
         };
+
+        Self::migrate_persisted_state(&mut data, now_unix());
 
         let st = Self {
             data,
@@ -156,6 +254,9 @@ impl AppState {
             is_service,
             enforcement: EnforcementReport::default(),
             sites_version: 1,
+            active_session: None,
+            locked_flag: Arc::new(AtomicBool::new(true)),
+            traffic_meter: Arc::new(TrafficMeter::default()),
         };
         st.save();
         st
@@ -166,6 +267,7 @@ impl AppState {
         let tier = DifficultyTier::Tier1Foundations;
         PersistedState {
             unlocked_until: 0,
+            banked_seconds: 0,
             blocked_sites: default_sites(),
             skill_tier: tier.as_u8(),
             tier_solves: 0,
@@ -190,31 +292,237 @@ impl AppState {
         }
     }
 
-    pub fn check_timer_and_lock_state(&mut self) -> bool {
-        let now = now_unix();
-        if self.data.unlocked_until > now {
-            false
-        } else {
-            if self.data.unlocked_until != 0 {
-                self.data.unlocked_until = 0;
-                self.save();
+    pub fn is_session_active(&self) -> bool {
+        self.active_session.is_some() && self.data.banked_seconds > 0
+    }
+
+    pub fn start_session(&mut self) -> Result<u64, String> {
+        self.start_session_at(Instant::now())
+    }
+
+    fn start_session_at(&mut self, now: Instant) -> Result<u64, String> {
+        if self.data.banked_seconds == 0 {
+            return Err("No banked time available. Solve a puzzle to earn time.".to_string());
+        }
+        if self.active_session.is_some() {
+            self.locked_flag.store(false, Ordering::Release);
+            return Ok(self.data.banked_seconds);
+        }
+
+        let (bytes, conns, active_conns) = self.traffic_meter.snapshot();
+        self.active_session = Some(ActiveSession {
+            last_tick: now,
+            last_persisted: now,
+            started_at: now,
+            session_initial_bank: self.data.banked_seconds,
+            net_drained: 0,
+            saw_passthrough: false,
+            last_meaningful_activity: now,
+            zero_conns_since: if active_conns == 0 { Some(now) } else { None },
+            window_start: now,
+            window_start_bytes: bytes,
+            window_start_conns: conns,
+            session_start_bytes: bytes,
+            session_start_conns: conns,
+        });
+        self.locked_flag.store(false, Ordering::Release);
+        self.data.unlock_sessions += 1;
+        self.save();
+        Ok(self.data.banked_seconds)
+    }
+
+    pub fn pause_and_bank(&mut self) -> u64 {
+        self.pause_and_bank_at(Instant::now())
+    }
+
+    fn pause_and_bank_at(&mut self, now: Instant) -> u64 {
+        if let Some(sess) = self.active_session.as_mut() {
+            let elapsed = now.saturating_duration_since(sess.last_tick).as_secs();
+            if elapsed > 0 && elapsed <= MAX_SINGLE_TICK_DRAIN_SECS {
+                let drain = elapsed.min(self.data.banked_seconds);
+                self.data.banked_seconds -= drain;
+                sess.net_drained = sess.net_drained.saturating_add(drain);
             }
-            true
+            self.active_session = None;
+            self.locked_flag.store(true, Ordering::Release);
+            self.save();
+        } else {
+            self.locked_flag.store(true, Ordering::Release);
+        }
+        self.data.banked_seconds
+    }
+
+    pub fn earn_time(&mut self, secs: u64) {
+        self.earn_time_at(secs, Instant::now());
+    }
+
+    fn earn_time_at(&mut self, secs: u64, now: Instant) {
+        let new_bank = self
+            .data
+            .banked_seconds
+            .saturating_add(secs)
+            .min(MAX_BANKED_SECONDS);
+        self.data.banked_seconds = new_bank;
+
+        if let Some(sess) = self.active_session.as_mut() {
+            sess.session_initial_bank = sess
+                .session_initial_bank
+                .saturating_add(secs)
+                .min(MAX_BANKED_SECONDS);
+            self.locked_flag.store(false, Ordering::Release);
+            self.save();
+        } else if new_bank > 0 {
+            let _ = self.start_session_at(now);
+        } else {
+            self.save();
         }
     }
 
+    pub fn tick_session(&mut self) -> SessionTick {
+        self.tick_session_at(Instant::now())
+    }
+
+    fn tick_session_at(&mut self, now: Instant) -> SessionTick {
+        let Some(mut sess) = self.active_session.take() else {
+            self.locked_flag.store(true, Ordering::Release);
+            return SessionTick::Locked;
+        };
+
+        let elapsed = now.saturating_duration_since(sess.last_tick).as_secs();
+
+        // OS sleep / hibernate detection (>15s single-tick jump): drain 0s and auto-bank immediately
+        if elapsed > MAX_SINGLE_TICK_DRAIN_SECS {
+            self.locked_flag.store(true, Ordering::Release);
+            self.save();
+            return SessionTick::AutoBankedSleep;
+        }
+
+        // Drain whole monotonic seconds
+        if elapsed > 0 {
+            let drain = elapsed.min(self.data.banked_seconds);
+            self.data.banked_seconds -= drain;
+            sess.net_drained = sess.net_drained.saturating_add(drain);
+            sess.last_tick += Duration::from_secs(elapsed);
+        }
+
+        if self.data.banked_seconds == 0 {
+            self.locked_flag.store(true, Ordering::Release);
+            self.save();
+            return SessionTick::Expired;
+        }
+
+        let mut need_save = false;
+        if now.saturating_duration_since(sess.last_persisted).as_secs() >= PERIODIC_SAVE_SECS {
+            sess.last_persisted = now;
+            need_save = true;
+        }
+
+        // TrafficMeter auto-bank heuristics (only active once passthrough traffic is observed)
+        let (bytes, conns, active_conns) = self.traffic_meter.snapshot();
+        if !sess.saw_passthrough
+            && (bytes > sess.session_start_bytes
+                || conns > sess.session_start_conns
+                || active_conns > 0)
+        {
+            sess.saw_passthrough = true;
+            sess.last_meaningful_activity = now;
+            sess.window_start = now;
+            sess.window_start_bytes = bytes;
+            sess.window_start_conns = conns;
+        }
+
+        if active_conns == 0 {
+            if sess.zero_conns_since.is_none() {
+                sess.zero_conns_since = Some(now);
+            }
+        } else {
+            sess.zero_conns_since = None;
+        }
+
+        if sess.saw_passthrough {
+            let window_bytes = bytes.saturating_sub(sess.window_start_bytes);
+            let window_conns = conns.saturating_sub(sess.window_start_conns);
+            let meaningful = window_bytes >= MEANINGFUL_BYTES_PER_WINDOW
+                || window_conns >= MEANINGFUL_CONNS_PER_WINDOW;
+
+            if meaningful {
+                sess.last_meaningful_activity = now;
+                sess.window_start = now;
+                sess.window_start_bytes = bytes;
+                sess.window_start_conns = conns;
+            } else if now.saturating_duration_since(sess.window_start).as_secs()
+                >= ACTIVITY_WINDOW_SECS
+            {
+                sess.window_start = now;
+                sess.window_start_bytes = bytes;
+                sess.window_start_conns = conns;
+            }
+
+            let idle_secs = now
+                .saturating_duration_since(sess.last_meaningful_activity)
+                .as_secs();
+
+            // 1) Tab closed: active_conns == 0 for >= 20s and idle >= 20s -> auto-bank & refund up to 20s (min 10s charge)
+            let zero_conns_idle = active_conns == 0
+                && sess
+                    .zero_conns_since
+                    .is_some_and(|t| now.saturating_duration_since(t).as_secs() >= TAB_CLOSED_IDLE_SECS)
+                && idle_secs >= TAB_CLOSED_IDLE_SECS;
+
+            if zero_conns_idle {
+                let refundable_cap = sess.net_drained.saturating_sub(MIN_VISITED_SESSION_CHARGE_SECS);
+                let refund = TAB_CLOSED_MAX_REFUND_SECS.min(refundable_cap);
+                self.data.banked_seconds = self
+                    .data
+                    .banked_seconds
+                    .saturating_add(refund)
+                    .min(MAX_BANKED_SECONDS);
+                self.locked_flag.store(true, Ordering::Release);
+                self.save();
+                return SessionTick::AutoBankedIdle {
+                    refunded_secs: refund,
+                };
+            }
+
+            // 2) Background tab open: active_conns > 0 and idle >= 60s -> auto-bank & refund up to 30s (min 10s charge)
+            if active_conns > 0 && idle_secs >= BG_TAB_IDLE_SECS {
+                let refundable_cap = sess.net_drained.saturating_sub(MIN_VISITED_SESSION_CHARGE_SECS);
+                let refund = BG_TAB_MAX_REFUND_SECS.min(refundable_cap);
+                self.data.banked_seconds = self
+                    .data
+                    .banked_seconds
+                    .saturating_add(refund)
+                    .min(MAX_BANKED_SECONDS);
+                self.locked_flag.store(true, Ordering::Release);
+                self.save();
+                return SessionTick::AutoBankedIdle {
+                    refunded_secs: refund,
+                };
+            }
+        }
+
+        self.active_session = Some(sess);
+        self.locked_flag.store(false, Ordering::Release);
+        if need_save {
+            self.save();
+        }
+        SessionTick::Active
+    }
+
+    pub fn check_timer_and_lock_state(&mut self) -> bool {
+        self.tick_session().is_locked()
+    }
+
     pub fn remaining_seconds(&self) -> u64 {
-        let now = now_unix();
-        self.data.unlocked_until.saturating_sub(now)
+        if self.is_session_active() {
+            self.data.banked_seconds
+        } else {
+            0
+        }
     }
 
     pub fn update_enforcement(&mut self, report: EnforcementReport) {
         self.enforcement = report;
-    }
-
-    pub fn relock_now(&mut self) {
-        self.data.unlocked_until = 0;
-        self.save();
     }
 
     pub fn save_draft(&mut self, id: &str, values: Vec<u8>, notes: Vec<u16>) -> Result<(), String> {
@@ -294,9 +602,7 @@ impl AppState {
         match target {
             "access_classic" => {
                 if self.data.access_classic.verify_solution(grid) {
-                    self.data.unlocked_until = now_unix() + STANDARD_UNLOCK_SECS;
                     self.data.puzzles_solved += 1;
-                    self.data.unlock_sessions += 1;
                     let ranked_up = self.maybe_rank_up(false);
                     let tier = self.current_tier();
                     self.data.access_classic = generate_classic_for_tier(tier);
@@ -304,7 +610,7 @@ impl AppState {
                         self.data.access_stretch = generate_classic_for_tier(tier.next());
                         self.data.disable_challenge = generate_classic_for_tier(tier.next());
                     }
-                    self.save();
+                    self.earn_time(STANDARD_UNLOCK_SECS);
                     Ok(SolveOutcome::UnlockedAccess(10, ranked_up))
                 } else {
                     Err("Solution is invalid. Check every row, column, and 3×3 box.".to_string())
@@ -312,9 +618,7 @@ impl AppState {
             }
             "access_stretch" => {
                 if self.data.access_stretch.verify_solution(grid) {
-                    self.data.unlocked_until = now_unix() + STRETCH_UNLOCK_SECS;
                     self.data.puzzles_solved += 1;
-                    self.data.unlock_sessions += 1;
                     let ranked_up = self.maybe_rank_up(true);
                     let tier = self.current_tier();
                     self.data.access_stretch = generate_classic_for_tier(tier.next());
@@ -322,7 +626,7 @@ impl AppState {
                         self.data.access_classic = generate_classic_for_tier(tier);
                         self.data.disable_challenge = generate_classic_for_tier(tier.next());
                     }
-                    self.save();
+                    self.earn_time(STRETCH_UNLOCK_SECS);
                     Ok(SolveOutcome::UnlockedAccess(20, ranked_up))
                 } else {
                     Err("Solution is invalid. Check every row, column, and 3×3 box.".to_string())
@@ -330,12 +634,10 @@ impl AppState {
             }
             "access_killer" => {
                 if self.data.access_killer.verify_solution(grid) {
-                    self.data.unlocked_until = now_unix() + KILLER_UNLOCK_SECS;
                     self.data.puzzles_solved += 1;
-                    self.data.unlock_sessions += 1;
                     let ranked_up = self.maybe_rank_up(true);
                     self.data.access_killer = generate_killer_sudoku();
-                    self.save();
+                    self.earn_time(KILLER_UNLOCK_SECS);
                     Ok(SolveOutcome::UnlockedAccess(30, ranked_up))
                 } else {
                     Err("Solution violates Sudoku or cage sum rules.".to_string())
@@ -365,6 +667,8 @@ impl AppState {
                 if self.data.disable_challenge.verify_solution(grid) {
                     self.data.puzzles_solved += 1;
                     self.data.unlocked_until = 0;
+                    self.active_session = None;
+                    self.locked_flag.store(true, Ordering::Release);
                     self.save();
                     Ok(SolveOutcome::DisabledUtility)
                 } else {
@@ -376,11 +680,19 @@ impl AppState {
     }
 
     pub fn to_public(&self) -> PublicStateResponse {
-        let rem = self.remaining_seconds();
+        let session_active = self.is_session_active();
+        let banked_seconds = self.data.banked_seconds;
+        let auto_bank_active = self
+            .active_session
+            .as_ref()
+            .is_some_and(|s| s.saw_passthrough);
         let tier = self.current_tier();
         PublicStateResponse {
-            locked: rem == 0,
-            remaining_seconds: rem,
+            locked: !session_active,
+            session_active,
+            banked_seconds,
+            auto_bank_active,
+            remaining_seconds: self.remaining_seconds(),
             is_service: self.is_service,
             no_ca: crate::tls::is_no_ca_mode(self.is_service),
             skill_tier: tier.as_u8(),
@@ -406,46 +718,66 @@ impl AppState {
 mod tests {
     use super::*;
 
-    #[test]
-    fn end_to_end_ranked_unlock_hint_remove_and_disable_flows() {
-        let tmp = std::env::temp_dir().join(format!("monolith-test-{}.json", now_unix()));
-        let mut st = AppState {
+    fn make_test_state(tag: &str) -> (AppState, PathBuf) {
+        let tmp = std::env::temp_dir().join(format!(
+            "monolith-test-{}-{}.json",
+            tag,
+            now_unix()
+        ));
+        let st = AppState {
             data: AppState::fresh_state(),
             state_path: tmp.clone(),
             is_service: false,
             enforcement: EnforcementReport::default(),
             sites_version: 1,
+            active_session: None,
+            locked_flag: Arc::new(AtomicBool::new(true)),
+            traffic_meter: Arc::new(TrafficMeter::default()),
         };
+        (st, tmp)
+    }
+
+    #[test]
+    fn end_to_end_ranked_unlock_hint_remove_and_disable_flows() {
+        let (mut st, tmp) = make_test_state("e2e");
 
         assert_eq!(st.data.skill_tier, 1);
         assert!(st.check_timer_and_lock_state());
 
         // Hint engine works on empty/partial board
-        let hint = st.get_hint("access_classic", &st.data.access_classic.puzzle).unwrap();
+        let hint = st
+            .get_hint("access_classic", &st.data.access_classic.puzzle)
+            .unwrap();
         assert!(!hint.technique.is_empty());
         assert!(!hint.message.is_empty());
 
-        // 1. Solve Standard (Tier I) -> unlocks for 10 minutes
+        // 1. Solve Standard (Tier I) -> earns & unlocks 10 minutes
         let classic_sol = st.data.access_classic.solution.clone();
         let res = st.submit_solution("access_classic", &classic_sol, None);
         assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(10, false))));
+        assert!(st.is_session_active());
+        assert!(!st.locked_flag.load(Ordering::Acquire));
         assert!(st.remaining_seconds() >= STANDARD_UNLOCK_SECS - 2);
         assert!(st.remaining_seconds() <= STANDARD_UNLOCK_SECS);
 
-        // 2. Relock + Solve Stretch (Tier II) -> unlocks for 20 minutes AND promotes to Tier 2!
-        st.relock_now();
+        // 2. Pause & Bank + Solve Stretch (Tier II) -> stacks +20 minutes AND promotes to Tier 2!
+        let banked_after_pause = st.pause_and_bank();
+        assert!(!st.is_session_active());
+        assert!(st.locked_flag.load(Ordering::Acquire));
+        assert!(banked_after_pause >= STANDARD_UNLOCK_SECS - 2);
+
         let stretch_sol = st.data.access_stretch.solution.clone();
         let res = st.submit_solution("access_stretch", &stretch_sol, None);
         assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(20, true))));
         assert_eq!(st.data.skill_tier, 2);
-        assert!(st.remaining_seconds() >= STRETCH_UNLOCK_SECS - 2);
+        assert!(st.remaining_seconds() >= banked_after_pause + STRETCH_UNLOCK_SECS - 2);
 
-        // 3. Relock + Solve Killer -> unlocks for 30 minutes
-        st.relock_now();
+        // 3. Pause & Bank + Solve Killer -> stacks +30 minutes
+        let banked_after_stretch = st.pause_and_bank();
         let killer_sol = st.data.access_killer.solution.clone();
         let res = st.submit_solution("access_killer", &killer_sol, None);
         assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(30, true))));
-        assert!(st.remaining_seconds() >= KILLER_UNLOCK_SECS - 2);
+        assert!(st.remaining_seconds() >= banked_after_stretch + KILLER_UNLOCK_SECS - 2);
 
         // 4. Add & Remove site
         assert_eq!(st.add_site("reddit.com"), Ok("reddit.com".to_string()));
@@ -457,6 +789,219 @@ mod tests {
         let final_sol = st.data.disable_challenge.solution.clone();
         let res = st.submit_solution("disable", &final_sol, None);
         assert!(matches!(res, Ok(SolveOutcome::DisabledUtility)));
+        assert!(st.locked_flag.load(Ordering::Acquire));
+
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn test_banking_and_stacking() {
+        let (mut st, tmp) = make_test_state("bank-stack");
+        let t0 = Instant::now();
+
+        // Locked empty: cannot start session
+        assert!(st.start_session_at(t0).is_err());
+        let pub0 = st.to_public();
+        assert!(pub0.locked);
+        assert!(!pub0.session_active);
+        assert_eq!(pub0.banked_seconds, 0);
+        assert_eq!(pub0.remaining_seconds, 0);
+
+        // Earn 10 min -> starts active session
+        st.earn_time_at(STANDARD_UNLOCK_SECS, t0);
+        assert!(st.is_session_active());
+        assert_eq!(st.data.banked_seconds, 600);
+        assert!(!st.locked_flag.load(Ordering::Acquire));
+
+        // Drain 10s, then pause & bank
+        assert_eq!(st.tick_session_at(t0 + Duration::from_secs(10)), SessionTick::Active);
+        assert_eq!(st.data.banked_seconds, 590);
+        let saved = st.pause_and_bank_at(t0 + Duration::from_secs(12));
+        assert_eq!(saved, 588);
+        assert!(!st.is_session_active());
+        assert!(st.locked_flag.load(Ordering::Acquire));
+        let pub_banked = st.to_public();
+        assert!(pub_banked.locked);
+        assert!(!pub_banked.session_active);
+        assert_eq!(pub_banked.banked_seconds, 588);
+        assert_eq!(pub_banked.remaining_seconds, 0);
+
+        // Resume banked time without solving a puzzle
+        assert_eq!(st.start_session_at(t0 + Duration::from_secs(100)), Ok(588));
+        assert!(st.is_session_active());
+        assert!(!st.locked_flag.load(Ordering::Acquire));
+
+        // Stack another 20 min while active
+        st.earn_time_at(STRETCH_UNLOCK_SECS, t0 + Duration::from_secs(100));
+        assert_eq!(st.data.banked_seconds, 588 + 1200);
+
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn test_bank_cap_at_4h() {
+        let (mut st, tmp) = make_test_state("cap-4h");
+        let t0 = Instant::now();
+
+        st.earn_time_at(MAX_BANKED_SECONDS - 100, t0);
+        assert_eq!(st.data.banked_seconds, MAX_BANKED_SECONDS - 100);
+
+        // Earning another 30m caps cleanly at 4h (14,400s)
+        st.earn_time_at(KILLER_UNLOCK_SECS, t0);
+        assert_eq!(st.data.banked_seconds, MAX_BANKED_SECONDS);
+
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn test_legacy_unlocked_until_migration() {
+        let mut data = AppState::fresh_state();
+        let now = 1_700_000_000;
+        data.unlocked_until = now + 450;
+        data.banked_seconds = 0;
+
+        AppState::migrate_persisted_state(&mut data, now);
+        assert_eq!(data.banked_seconds, 450);
+        assert_eq!(data.unlocked_until, 0);
+
+        // Legacy unlocked_until exceeding 4h gets capped at MAX_BANKED_SECONDS
+        let mut big = AppState::fresh_state();
+        big.unlocked_until = now + 99_999;
+        big.banked_seconds = 0;
+        AppState::migrate_persisted_state(&mut big, now);
+        assert_eq!(big.banked_seconds, MAX_BANKED_SECONDS);
+        assert_eq!(big.unlocked_until, 0);
+
+        // Expired legacy unlocked_until migrates to 0
+        let mut expired = AppState::fresh_state();
+        expired.unlocked_until = now - 50;
+        expired.banked_seconds = 0;
+        AppState::migrate_persisted_state(&mut expired, now);
+        assert_eq!(expired.banked_seconds, 0);
+        assert_eq!(expired.unlocked_until, 0);
+    }
+
+    #[test]
+    fn test_os_sleep_drains_zero_and_auto_banks() {
+        let (mut st, tmp) = make_test_state("os-sleep");
+        let t0 = Instant::now();
+
+        st.earn_time_at(600, t0);
+        assert_eq!(st.tick_session_at(t0 + Duration::from_secs(5)), SessionTick::Active);
+        assert_eq!(st.data.banked_seconds, 595);
+
+        // Simulate OS sleep/hibernate jump of 300s (>15s): drains 0s and auto-banks
+        let tick = st.tick_session_at(t0 + Duration::from_secs(305));
+        assert_eq!(tick, SessionTick::AutoBankedSleep);
+        assert_eq!(st.data.banked_seconds, 595);
+        assert!(!st.is_session_active());
+        assert!(st.locked_flag.load(Ordering::Acquire));
+
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn test_tab_closed_auto_bank_refund_and_min_charge() {
+        let (mut st, tmp) = make_test_state("tab-closed");
+        let t0 = Instant::now();
+
+        st.earn_time_at(600, t0);
+
+        // User visits site for 25s (active connection + meaningful bytes)
+        st.traffic_meter.record_conn_open();
+        st.traffic_meter.record_bytes(40 * 1024);
+        assert_eq!(st.tick_session_at(t0 + Duration::from_secs(10)), SessionTick::Active);
+        assert!(st.to_public().auto_bank_active);
+
+        st.traffic_meter.record_bytes(40 * 1024);
+        assert_eq!(st.tick_session_at(t0 + Duration::from_secs(20)), SessionTick::Active);
+        assert_eq!(st.data.banked_seconds, 580);
+
+        // User closes tab at t=25s -> active_conns drops to 0
+        st.traffic_meter.record_conn_close();
+        assert_eq!(st.tick_session_at(t0 + Duration::from_secs(25)), SessionTick::Active);
+        assert_eq!(st.data.banked_seconds, 575);
+
+        // Tick every 5s while idle with 0 active conns; at t=45s (20s after zero_conns_since=25s and >=20s since last meaningful=20s)
+        assert_eq!(st.tick_session_at(t0 + Duration::from_secs(30)), SessionTick::Active);
+        assert_eq!(st.tick_session_at(t0 + Duration::from_secs(35)), SessionTick::Active);
+        assert_eq!(st.tick_session_at(t0 + Duration::from_secs(40)), SessionTick::Active);
+        let tick = st.tick_session_at(t0 + Duration::from_secs(45));
+        // Total drained = 45s; refund up to 20s (min 10s charge -> 45 - 10 = 35 >= 20 -> refund 20s)
+        assert_eq!(tick, SessionTick::AutoBankedIdle { refunded_secs: 20 });
+        assert_eq!(st.data.banked_seconds, 575); // 600 - 45 + 20 = 575
+        assert!(!st.is_session_active());
+        assert!(st.locked_flag.load(Ordering::Acquire));
+
+        // Verify minimum 10s session charge floor: quick 2s visit then close tab
+        let t1 = t0 + Duration::from_secs(100);
+        assert_eq!(st.start_session_at(t1), Ok(575));
+        st.traffic_meter.record_conn_open();
+        st.traffic_meter.record_bytes(30 * 1024);
+        assert_eq!(st.tick_session_at(t1 + Duration::from_secs(2)), SessionTick::Active);
+        st.traffic_meter.record_conn_close();
+        assert_eq!(st.tick_session_at(t1 + Duration::from_secs(3)), SessionTick::Active);
+        assert_eq!(st.tick_session_at(t1 + Duration::from_secs(13)), SessionTick::Active);
+        let tick2 = st.tick_session_at(t1 + Duration::from_secs(23));
+        // Total drained = 23s; min 10s charge -> max refund = 13s (not 20s!)
+        assert_eq!(tick2, SessionTick::AutoBankedIdle { refunded_secs: 13 });
+        assert_eq!(st.data.banked_seconds, 565); // 575 - 23 + 13 = 565 (net 10s charged)
+
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn test_background_tab_auto_bank_refund_and_heartbeat_filtering() {
+        let (mut st, tmp) = make_test_state("bg-tab");
+        let t0 = Instant::now();
+
+        st.earn_time_at(600, t0);
+
+        // User opens tab and actively loads page
+        st.traffic_meter.record_conn_open();
+        st.traffic_meter.record_bytes(64 * 1024);
+        assert_eq!(st.tick_session_at(t0 + Duration::from_secs(10)), SessionTick::Active);
+        assert_eq!(st.data.banked_seconds, 590);
+
+        // Tab left open in background for 60s with small 2 KB heartbeats every 10s (< 24 KB threshold)
+        for step in 1..=6 {
+            let now = t0 + Duration::from_secs(10 + step * 10);
+            st.traffic_meter.record_bytes(2 * 1024);
+            let tick = st.tick_session_at(now);
+            if step < 6 {
+                assert_eq!(tick, SessionTick::Active);
+            } else {
+                // At t=70s (60s idle with active_conns > 0), auto-banks & refunds 30s
+                assert_eq!(tick, SessionTick::AutoBankedIdle { refunded_secs: 30 });
+            }
+        }
+        // Drained 70s, refunded 30s -> 560s left
+        assert_eq!(st.data.banked_seconds, 560);
+        assert!(!st.is_session_active());
+        assert!(st.locked_flag.load(Ordering::Acquire));
+
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn test_doh_no_passthrough_never_auto_banks_or_refunds() {
+        let (mut st, tmp) = make_test_state("doh-no-pt");
+        let t0 = Instant::now();
+
+        st.earn_time_at(600, t0);
+
+        // Zero passthrough traffic (simulating --no-ca mode or browser DoH bypassing hosts)
+        for step in 1..=12 {
+            let now = t0 + Duration::from_secs(step * 10);
+            let tick = st.tick_session_at(now);
+            assert_eq!(tick, SessionTick::Active);
+            assert!(!st.to_public().auto_bank_active);
+        }
+
+        // After 120s of normal ticks with no passthrough, still active with exact 480s remaining (no kick, no refund)
+        assert!(st.is_session_active());
+        assert_eq!(st.data.banked_seconds, 480);
+        assert!(!st.locked_flag.load(Ordering::Acquire));
 
         let _ = fs::remove_file(tmp);
     }
