@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::blocker;
 use crate::server;
@@ -13,6 +14,42 @@ use crate::tls;
 pub const SERVICE_NAME: &str = "MonolithGuard";
 const ROLLING_IP_TTL: Duration = Duration::from_secs(45 * 60);
 const LOCK_RETRY_ERROR_BACKOFF: Duration = Duration::from_secs(30);
+const MIN_UPGRADE_BINARY_BYTES: u64 = 256 * 1024;
+
+#[cfg(windows)]
+fn installed_binary_path() -> PathBuf {
+    PathBuf::from(r"C:\Program Files\Monolith\monolith.exe")
+}
+
+#[cfg(not(windows))]
+fn installed_binary_path() -> PathBuf {
+    PathBuf::from("/usr/local/bin/monolith")
+}
+
+fn binary_fingerprint(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let len = meta.len();
+    if len < MIN_UPGRADE_BINARY_BYTES {
+        return None;
+    }
+    let modified = meta.modified().ok()?;
+    Some((len, modified))
+}
+
+fn cleanup_stale_old_binaries() {
+    #[cfg(windows)]
+    {
+        if let Ok(entries) = std::fs::read_dir(r"C:\Program Files\Monolith") {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.starts_with("monolith.exe.old") {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+    }
+}
 
 fn merge_rolling_ips(
     cache: &mut HashMap<IpAddr, Instant>,
@@ -66,6 +103,14 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
     let mut was_locked: Option<bool> = None;
     let mut last_sites_version: u64 = 0;
     let mut last_lock_retry: Option<Instant> = None;
+    let bin_path = installed_binary_path();
+    let initial_bin_fp = if is_service {
+        cleanup_stale_old_binaries();
+        binary_fingerprint(&bin_path)
+    } else {
+        None
+    };
+    let mut pending_upgrade_fp: Option<(u64, SystemTime)> = None;
 
     while !stop_flag.load(Ordering::Relaxed) {
         if disable_triggered.load(Ordering::Relaxed) {
@@ -82,6 +127,29 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
             thread::sleep(Duration::from_millis(600));
             stop_flag.store(true, Ordering::Relaxed);
             break;
+        }
+
+        // Safe zero-reboot self-restart when an Admin/root installer replaces the installed binary.
+        // Requires the new binary to be stable across 2 consecutive ticks, preserves banked time,
+        // keeps OS firewall + hosts locks intact, and exits with code 42 so SCM/launchd/systemd
+        // respawns the new binary in ~500ms.
+        if is_service {
+            if let Some(cur_fp) = binary_fingerprint(&bin_path) {
+                if initial_bin_fp.is_some() && Some(cur_fp) != initial_bin_fp {
+                    if pending_upgrade_fp == Some(cur_fp) {
+                        if let Ok(mut st) = state.lock() {
+                            st.pause_and_bank();
+                        }
+                        std::process::exit(42);
+                    } else {
+                        pending_upgrade_fp = Some(cur_fp);
+                    }
+                } else {
+                    pending_upgrade_fp = None;
+                }
+            } else {
+                pending_upgrade_fp = None;
+            }
         }
 
         let (
@@ -244,7 +312,8 @@ mod platform {
         OpenServiceW, SetServiceObjectSecurity, StartServiceW, SC_ACTION, SC_ACTION_RESTART,
         SC_HANDLE, SC_MANAGER_ALL_ACCESS, SERVICE_ALL_ACCESS, SERVICE_AUTO_START,
         SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_DESCRIPTIONW,
-        SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_WIN32_OWN_PROCESS,
+        SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_QUERY_STATUS,
+        SERVICE_WIN32_OWN_PROCESS,
     };
     use windows_service::service::{
         ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
@@ -253,9 +322,9 @@ mod platform {
     use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
     use windows_service::{define_windows_service, service_dispatcher};
 
-    const SERVICE_DISPLAY: &str = "Monolith Ring-0 Focus Guard";
+    const SERVICE_DISPLAY: &str = "Monolith Focus Guard";
     const SERVICE_DESC: &str =
-        "Enforces Ring-0 WFP & HTTPS takeover for distracting sites until a Diabolical Sudoku is solved.";
+        "Enforces system-wide OS firewall & HTTPS takeover for distracting sites until a Sudoku is solved.";
     const INSTALL_DIR: &str = r"C:\Program Files\Monolith";
     const INSTALL_EXE: &str = r"C:\Program Files\Monolith\monolith.exe";
     const INSTALL_ICO: &str = r"C:\Program Files\Monolith\monolith.ico";
@@ -294,10 +363,27 @@ mod platform {
         if current_exe.to_string_lossy().to_lowercase()
             != target_exe.to_string_lossy().to_lowercase()
         {
-            fs::copy(&current_exe, &target_exe)
-                .map_err(|e| format!("Failed to copy binary to {}: {}", INSTALL_EXE, e))?;
+            if let Err(first_err) = fs::copy(&current_exe, &target_exe) {
+                // Running service holds monolith.exe open on Windows; rename aside and copy cleanly.
+                let ts = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let backup = PathBuf::from(format!("{}.old.{}", INSTALL_EXE, ts));
+                if target_exe.exists() {
+                    fs::rename(&target_exe, &backup).map_err(|rename_err| {
+                        format!(
+                            "Failed to copy binary to {}: {} (rename aside failed: {})",
+                            INSTALL_EXE, first_err, rename_err
+                        )
+                    })?;
+                }
+                fs::copy(&current_exe, &target_exe)
+                    .map_err(|e| format!("Failed to copy binary to {}: {}", INSTALL_EXE, e))?;
+            }
         }
 
+        let mut in_place_upgrade = false;
         unsafe {
             let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS)
                 .map_err(|e| format!("OpenSCManagerW failed (run as Administrator): {}", e))?;
@@ -306,76 +392,92 @@ mod platform {
             let svc_display = to_wide(SERVICE_DISPLAY);
             let bin_path = to_wide(&format!("\"{}\" service", INSTALL_EXE));
 
-            let svc = match OpenServiceW(scm, PCWSTR(svc_name.as_ptr()), SERVICE_ALL_ACCESS) {
-                Ok(existing) => existing,
-                Err(_) => CreateServiceW(
-                    scm,
-                    PCWSTR(svc_name.as_ptr()),
-                    PCWSTR(svc_display.as_ptr()),
-                    SERVICE_ALL_ACCESS,
-                    SERVICE_WIN32_OWN_PROCESS,
-                    SERVICE_AUTO_START,
-                    SERVICE_ERROR_NORMAL,
-                    PCWSTR(bin_path.as_ptr()),
-                    PCWSTR::null(),
-                    None,
-                    PCWSTR::null(),
-                    PCWSTR::null(),
-                    PCWSTR::null(),
-                )
-                .map_err(|e| {
-                    let _ = CloseServiceHandle(scm);
-                    format!("CreateServiceW failed: {}", e)
-                })?,
+            let svc_opt = match OpenServiceW(scm, PCWSTR(svc_name.as_ptr()), SERVICE_ALL_ACCESS) {
+                Ok(existing) => Some(existing),
+                Err(_) => {
+                    // If the service already exists with a hardened SYSTEM DACL, treat this as a
+                    // live in-place upgrade: the running daemon watches INSTALL_EXE and self-restarts
+                    // via SCM recovery actions within ~2 seconds while keeping the lock intact.
+                    if let Ok(query_handle) =
+                        OpenServiceW(scm, PCWSTR(svc_name.as_ptr()), SERVICE_QUERY_STATUS)
+                    {
+                        let _ = CloseServiceHandle(query_handle);
+                        in_place_upgrade = true;
+                        None
+                    } else {
+                        let created = CreateServiceW(
+                            scm,
+                            PCWSTR(svc_name.as_ptr()),
+                            PCWSTR(svc_display.as_ptr()),
+                            SERVICE_ALL_ACCESS,
+                            SERVICE_WIN32_OWN_PROCESS,
+                            SERVICE_AUTO_START,
+                            SERVICE_ERROR_NORMAL,
+                            PCWSTR(bin_path.as_ptr()),
+                            PCWSTR::null(),
+                            None,
+                            PCWSTR::null(),
+                            PCWSTR::null(),
+                            PCWSTR::null(),
+                        )
+                        .map_err(|e| {
+                            let _ = CloseServiceHandle(scm);
+                            format!("CreateServiceW failed: {}", e)
+                        })?;
+                        Some(created)
+                    }
+                }
             };
 
-            let mut desc_w = to_wide(SERVICE_DESC);
-            let desc = SERVICE_DESCRIPTIONW {
-                lpDescription: PWSTR(desc_w.as_mut_ptr()),
-            };
-            let _ = ChangeServiceConfig2W(
-                svc,
-                SERVICE_CONFIG_DESCRIPTION,
-                Some(&desc as *const _ as *const _),
-            );
+            if let Some(svc) = svc_opt {
+                let mut desc_w = to_wide(SERVICE_DESC);
+                let desc = SERVICE_DESCRIPTIONW {
+                    lpDescription: PWSTR(desc_w.as_mut_ptr()),
+                };
+                let _ = ChangeServiceConfig2W(
+                    svc,
+                    SERVICE_CONFIG_DESCRIPTION,
+                    Some(&desc as *const _ as *const _),
+                );
 
-            let mut actions = [
-                SC_ACTION {
-                    Type: SC_ACTION_RESTART,
-                    Delay: 500,
-                },
-                SC_ACTION {
-                    Type: SC_ACTION_RESTART,
-                    Delay: 1000,
-                },
-                SC_ACTION {
-                    Type: SC_ACTION_RESTART,
-                    Delay: 2000,
-                },
-            ];
-            let failure_actions = SERVICE_FAILURE_ACTIONSW {
-                dwResetPeriod: 86400,
-                lpRebootMsg: PWSTR::null(),
-                lpCommand: PWSTR::null(),
-                cActions: actions.len() as u32,
-                lpsaActions: actions.as_mut_ptr(),
-            };
-            let _ = ChangeServiceConfig2W(
-                svc,
-                SERVICE_CONFIG_FAILURE_ACTIONS,
-                Some(&failure_actions as *const _ as *const _),
-            );
+                let mut actions = [
+                    SC_ACTION {
+                        Type: SC_ACTION_RESTART,
+                        Delay: 500,
+                    },
+                    SC_ACTION {
+                        Type: SC_ACTION_RESTART,
+                        Delay: 1000,
+                    },
+                    SC_ACTION {
+                        Type: SC_ACTION_RESTART,
+                        Delay: 2000,
+                    },
+                ];
+                let failure_actions = SERVICE_FAILURE_ACTIONSW {
+                    dwResetPeriod: 86400,
+                    lpRebootMsg: PWSTR::null(),
+                    lpCommand: PWSTR::null(),
+                    cActions: actions.len() as u32,
+                    lpsaActions: actions.as_mut_ptr(),
+                };
+                let _ = ChangeServiceConfig2W(
+                    svc,
+                    SERVICE_CONFIG_FAILURE_ACTIONS,
+                    Some(&failure_actions as *const _ as *const _),
+                );
 
-            let _ = StartServiceW(svc, None);
-            if let Err(e) = apply_service_sddl(svc, HARDENED_SERVICE_SDDL) {
-                eprintln!("Warning: could not harden service DACL: {}", e);
+                let _ = StartServiceW(svc, None);
+                if let Err(e) = apply_service_sddl(svc, HARDENED_SERVICE_SDDL) {
+                    eprintln!("Warning: could not harden service DACL: {}", e);
+                }
+
+                let _ = CloseServiceHandle(svc);
             }
-
-            let _ = CloseServiceHandle(svc);
             let _ = CloseServiceHandle(scm);
         }
 
-        if !no_ca {
+        if !in_place_upgrade && !no_ca {
             let default_sites = vec!["instagram.com".to_string(), "x.com".to_string()];
             let _ = tls::ensure_and_sign_leaf(true, &default_sites);
         }
@@ -640,7 +742,7 @@ mod platform {
         }
 
         let unit = "[Unit]\n\
-Description=Monolith Kernel Focus Guard\n\
+Description=Monolith Focus Guard\n\
 After=network.target\n\
 \n\
 [Service]\n\
@@ -714,4 +816,37 @@ pub fn uninstall_from_within_service() {
 
 pub fn run_windows_service() -> Result<(), String> {
     platform::run_service_entry()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_fingerprint_ignores_small_partial_files_and_detects_replacement() {
+        let dir = std::env::temp_dir().join(format!(
+            "monolith_fp_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("monolith.exe");
+
+        // Partial / too-small file must return None so mid-copy never triggers restart.
+        std::fs::write(&file, vec![0u8; 1024]).unwrap();
+        assert!(binary_fingerprint(&file).is_none());
+
+        // Valid-sized binary returns Some((len, mtime)).
+        let size_a = (MIN_UPGRADE_BINARY_BYTES as usize) + 16;
+        std::fs::write(&file, vec![1u8; size_a]).unwrap();
+        let fp_a = binary_fingerprint(&file).expect("valid binary should have fingerprint");
+        assert_eq!(fp_a.0, size_a as u64);
+
+        // Replacement with different size produces a different fingerprint.
+        let size_b = size_a + 1024;
+        std::fs::write(&file, vec![2u8; size_b]).unwrap();
+        let fp_b = binary_fingerprint(&file).expect("replaced binary should have fingerprint");
+        assert_ne!(fp_a, fp_b);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
