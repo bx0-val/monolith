@@ -1,7 +1,8 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" translate="no" class="notranslate">
 <head>
 <meta charset="UTF-8" />
+<meta name="google" content="notranslate" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Monolith</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='3' y='3' width='58' height='58' fill='%23F6F3EC' stroke='%230D0D0C' stroke-width='3'/%3E%3Cpath d='M22.3 3V61M41.7 3V61M3 22.3H61M3 41.7H61' stroke='%230D0D0C' stroke-width='1.5' stroke-opacity='0.55'/%3E%3Ctext x='12.5' y='17.5' font-family='Georgia,serif' font-size='13' fill='%230D0D0C' text-anchor='middle'%3E9%3C/text%3E%3Ctext x='32' y='37' font-family='Georgia,serif' font-size='14' font-weight='600' fill='%231052D6' text-anchor='middle'%3E1%3C/text%3E%3C/svg%3E" />
@@ -151,31 +152,59 @@
 
   .theme-btn:hover { color: var(--ink); }
 
-  /* Unlocked bar */
-  .unlocked-bar {
+  /* Status / Time Bank bar */
+  .status-bar {
     display: none;
     align-items: center;
     justify-content: space-between;
+    gap: 16px;
     padding: 12px 16px;
     background: var(--board);
     border: 1px solid var(--line);
     font-size: 13px;
   }
 
-  .unlocked-bar .time {
+  .status-bar .status-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .status-bar .status-main {
+    color: var(--ink);
+  }
+
+  .status-bar .status-sub {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .status-bar .time {
     font-variant-numeric: tabular-nums;
     font-weight: 600;
   }
 
-  .link-btn {
+  .status-bar .primary-btn {
+    padding: 7px 14px;
+    white-space: nowrap;
+  }
+
+  .secondary-btn {
     background: none;
-    border: none;
-    color: var(--danger);
+    color: var(--ink);
+    border: 1px solid var(--line-strong);
     font-family: var(--sans);
     font-size: 13px;
+    font-weight: 500;
+    padding: 7px 14px;
     cursor: pointer;
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+
+  .secondary-btn:hover {
+    background: var(--btn-bg);
+    color: var(--btn-ink);
   }
 
   /* Puzzle View */
@@ -497,9 +526,12 @@
     </nav>
   </header>
 
-  <div class="unlocked-bar" id="unlockedBar">
-    <span>Access open for <span class="time" id="countdownText">15:00</span></span>
-    <button class="link-btn" onclick="relockNow()">Lock now</button>
+  <div class="status-bar" id="statusBar">
+    <div class="status-copy">
+      <div class="status-main" id="statusMain"></div>
+      <div class="status-sub" id="statusSub" style="display:none"></div>
+    </div>
+    <button type="button" class="primary-btn" id="statusActionBtn" onclick="handleStatusAction()"></button>
   </div>
 
   <!-- Puzzle View -->
@@ -570,6 +602,7 @@
   const isInterceptedSite = host && host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]' && host !== '::1';
   let initializedView = false;
   let statePollerId = null;
+  let statusActionMode = null;
 
   function stopStatePolling() {
     if (statePollerId !== null) {
@@ -690,23 +723,7 @@
     document.getElementById('puzzleView').style.display = isSites ? 'none' : 'flex';
     document.getElementById('sitesView').style.display = isSites ? 'flex' : 'none';
 
-    const btn = document.getElementById('submitBtn');
-    if (view === 'disable') {
-      btn.textContent = 'Disable Monolith';
-      btn.classList.add('danger');
-    } else if (view === 'remove_site' && removeDomain) {
-      btn.textContent = `Remove ${removeDomain}`;
-      btn.classList.add('danger');
-    } else if (view === 'access_killer') {
-      btn.textContent = 'Unlock for 30 min';
-      btn.classList.remove('danger');
-    } else if (view === 'access_stretch') {
-      btn.textContent = 'Unlock for 20 min';
-      btn.classList.remove('danger');
-    } else {
-      btn.textContent = 'Unlock for 10 min';
-      btn.classList.remove('danger');
-    }
+    updateSubmitLabel();
 
     setFeedback('', '');
     if (isSites) {
@@ -1066,27 +1083,142 @@
     }
   }
 
-  async function relockNow() {
+  function updateSubmitLabel() {
+    const btn = document.getElementById('submitBtn');
+    if (!btn) return;
+    const hasBank = (appState?.banked_seconds || 0) > 0;
+    if (currentView === 'disable') {
+      btn.textContent = 'Disable Monolith';
+      btn.classList.add('danger');
+    } else if (currentView === 'remove_site' && pendingRemoveDomain) {
+      btn.textContent = `Remove ${pendingRemoveDomain}`;
+      btn.classList.add('danger');
+    } else if (currentView === 'access_killer') {
+      btn.textContent = hasBank ? 'Add 30 min' : 'Unlock for 30 min';
+      btn.classList.remove('danger');
+    } else if (currentView === 'access_stretch') {
+      btn.textContent = hasBank ? 'Add 20 min' : 'Unlock for 20 min';
+      btn.classList.remove('danger');
+    } else {
+      btn.textContent = hasBank ? 'Add 10 min' : 'Unlock for 10 min';
+      btn.classList.remove('danger');
+    }
+  }
+
+  function handleStatusAction() {
+    if (statusActionMode === 'use_bank') {
+      useBankedTime();
+    } else if (statusActionMode === 'pause_bank') {
+      pauseAndBank();
+    }
+  }
+
+  async function useBankedTime() {
     try {
-      await fetch('/api/relock', { method: 'POST' });
+      const res = await fetch('/api/use-bank', { method: 'POST' });
+      const data = await res.json().catch(() => ({ ok: res.ok }));
+      if (res.ok && data.ok !== false) {
+        if (isInterceptedSite) {
+          stopStatePolling();
+          if (draftTimer) {
+            clearTimeout(draftTimer);
+            draftTimer = null;
+          }
+          setFeedback(`Opening ${host}...`, 'ok');
+          setTimeout(() => window.location.reload(), 250);
+        } else {
+          setFeedback(data.message || 'Session resumed.', 'ok');
+          await fetchState();
+        }
+      } else {
+        setFeedback(data.message || 'Could not start session.', 'err');
+      }
+    } catch {
+      setFeedback('Could not reach Monolith service.', 'err');
+    }
+  }
+
+  async function pauseAndBank() {
+    try {
+      const res = await fetch('/api/bank', { method: 'POST' });
+      const data = await res.json().catch(() => ({ ok: res.ok }));
+      if (res.ok && data.ok !== false) {
+        setFeedback(data.message || 'Session paused. Remaining time banked.', 'ok');
+      } else {
+        setFeedback(data.message || 'Could not pause session.', 'err');
+      }
       await fetchState();
-    } catch {}
+    } catch {
+      setFeedback('Could not reach Monolith service.', 'err');
+    }
   }
 
   function formatTimer(sec) {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
+    const total = Math.max(0, Math.floor(sec || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) {
+      return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
-  function syncUnlockedBar() {
+  function syncStatusBar() {
     if (!appState) return;
-    const bar = document.getElementById('unlockedBar');
-    if (!appState.locked && appState.remaining_seconds > 0) {
+    const bar = document.getElementById('statusBar');
+    const main = document.getElementById('statusMain');
+    const sub = document.getElementById('statusSub');
+    const btn = document.getElementById('statusActionBtn');
+
+    const sessionActive = typeof appState.session_active === 'boolean'
+      ? appState.session_active
+      : !appState.locked;
+    const bankedSeconds = typeof appState.banked_seconds === 'number'
+      ? appState.banked_seconds
+      : (appState.remaining_seconds || 0);
+    const autoBankActive = Boolean(appState.auto_bank_active);
+
+    if (isInterceptedSite) {
+      if (!sessionActive && bankedSeconds > 0) {
+        bar.style.display = 'flex';
+        main.innerHTML = `<span class="time">${formatTimer(bankedSeconds)}</span> banked`;
+        sub.style.display = 'none';
+        btn.className = 'primary-btn';
+        btn.textContent = 'Use banked time';
+        statusActionMode = 'use_bank';
+      } else {
+        bar.style.display = 'none';
+        statusActionMode = null;
+      }
+      return;
+    }
+
+    if (sessionActive) {
+      const secs = (typeof appState.remaining_seconds === 'number' && appState.remaining_seconds > 0)
+        ? appState.remaining_seconds
+        : bankedSeconds;
       bar.style.display = 'flex';
-      document.getElementById('countdownText').textContent = formatTimer(appState.remaining_seconds);
+      main.innerHTML = `Session active &middot; <span class="time">${formatTimer(secs)}</span> left`;
+      if (autoBankActive) {
+        sub.textContent = 'Auto-banks when idle';
+        sub.style.display = 'block';
+      } else {
+        sub.style.display = 'none';
+      }
+      btn.className = 'secondary-btn';
+      btn.textContent = 'Pause & bank';
+      statusActionMode = 'pause_bank';
+    } else if (bankedSeconds > 0) {
+      bar.style.display = 'flex';
+      main.innerHTML = `<span class="time">${formatTimer(bankedSeconds)}</span> banked &middot; locked`;
+      sub.style.display = 'none';
+      btn.className = 'primary-btn';
+      btn.textContent = 'Resume';
+      statusActionMode = 'use_bank';
     } else {
       bar.style.display = 'none';
+      statusActionMode = null;
     }
   }
 
@@ -1096,12 +1228,16 @@
       const next = await res.json();
       const prevId = activeChallenge()?.id;
       appState = next;
-      if (isInterceptedSite && !appState.locked) {
+      const sessionActive = typeof appState.session_active === 'boolean'
+        ? appState.session_active
+        : !appState.locked;
+      if (isInterceptedSite && sessionActive) {
         stopStatePolling();
         window.location.reload();
         return;
       }
-      syncUnlockedBar();
+      syncStatusBar();
+      updateSubmitLabel();
 
       // In --no-ca mode on localhost, allow solving challenges directly in the app
       if (!isInterceptedSite && appState.no_ca) {

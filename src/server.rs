@@ -9,7 +9,7 @@ use std::time::Duration;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 use crate::blocker;
-use crate::state::{AppState, SolveOutcome};
+use crate::state::{AppState, SolveOutcome, TrafficMeter};
 use crate::tls;
 
 pub const BIND_ADDR: &str = "127.0.0.1:47391";
@@ -132,7 +132,7 @@ fn handle_stream<S: Read + Write>(
         ("GET", "/api/state") => {
             let pub_state = {
                 let mut st = state.lock().unwrap();
-                let _ = st.check_timer_and_lock_state();
+                let _ = st.tick_session();
                 st.to_public()
             };
             let json = serde_json::to_vec(&pub_state).unwrap_or_else(|_| b"{}".to_vec());
@@ -220,9 +220,10 @@ fn handle_stream<S: Read + Write>(
                         Ok(domain) => {
                             let sites = res.1;
                             let locked = res.2;
+                            let no_ca = tls::is_no_ca_mode(is_service);
                             // Hot-reload TLS leaf cert with new domain SAN immediately
                             reload_tls_for_sites(is_service, &sites, &tls_slot);
-                            if locked {
+                            if locked || !no_ca {
                                 let _ = blocker::enforce_hosts(true, &sites);
                             }
                             let resp = serde_json::to_vec(&ApiResponse {
@@ -307,8 +308,9 @@ fn handle_stream<S: Read + Write>(
                             );
                         }
                         Ok(SolveOutcome::RemovedSite(dom)) => {
+                            let no_ca = tls::is_no_ca_mode(is_service);
                             reload_tls_for_sites(is_service, &sites, &tls_slot);
-                            if locked {
+                            if locked || !no_ca {
                                 let _ = blocker::enforce_hosts(true, &sites);
                             }
                             let resp = serde_json::to_vec(&ApiResponse {
@@ -326,7 +328,8 @@ fn handle_stream<S: Read + Write>(
                             );
                         }
                         Ok(SolveOutcome::UnlockedAccess(mins, ranked_up)) => {
-                            let report = blocker::apply_unlock();
+                            let no_ca = tls::is_no_ca_mode(is_service);
+                            let report = blocker::apply_unlock_for_mode(!no_ca);
                             {
                                 let mut st = state.lock().unwrap();
                                 st.update_enforcement(report);
@@ -384,14 +387,63 @@ fn handle_stream<S: Read + Write>(
                 }
             }
         }
-        ("POST", "/api/relock") => {
-            {
+        ("POST", "/api/use-bank") => {
+            let res = {
                 let mut st = state.lock().unwrap();
-                st.relock_now();
+                st.start_session()
+            };
+            match res {
+                Ok(secs) => {
+                    let no_ca = tls::is_no_ca_mode(is_service);
+                    let report = blocker::apply_unlock_for_mode(!no_ca);
+                    {
+                        let mut st = state.lock().unwrap();
+                        st.update_enforcement(report);
+                    }
+                    let resp = serde_json::to_vec(&ApiResponse {
+                        ok: true,
+                        message: format!("Session resumed ({}s banked).", secs),
+                        disabled: false,
+                    })
+                    .unwrap();
+                    write_http_response(
+                        &mut stream,
+                        200,
+                        "OK",
+                        "application/json; charset=utf-8",
+                        &resp,
+                    );
+                }
+                Err(msg) => {
+                    let resp = serde_json::to_vec(&ApiResponse {
+                        ok: false,
+                        message: msg,
+                        disabled: false,
+                    })
+                    .unwrap();
+                    write_http_response(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        "application/json; charset=utf-8",
+                        &resp,
+                    );
+                }
             }
+        }
+        ("POST", "/api/bank") | ("POST", "/api/relock") => {
+            let banked = {
+                let mut st = state.lock().unwrap();
+                st.pause_and_bank()
+            };
+            let msg = if banked > 0 {
+                format!("Paused and banked ({}s saved).", banked)
+            } else {
+                "Locked.".to_string()
+            };
             let resp = serde_json::to_vec(&ApiResponse {
                 ok: true,
-                message: "Locked.".to_string(),
+                message: msg,
                 disabled: false,
             })
             .unwrap();
@@ -430,15 +482,25 @@ enum ListenerKind {
 
 fn is_state_locked(state: &Arc<Mutex<AppState>>) -> bool {
     match state.lock() {
-        Ok(mut st) => st.check_timer_and_lock_state(),
+        Ok(mut st) => st.tick_session().is_locked(),
         Err(_) => true,
     }
 }
 
-fn is_state_locked_fast(state: &Arc<Mutex<AppState>>) -> bool {
-    match state.lock() {
-        Ok(st) => st.remaining_seconds() == 0,
-        Err(_) => true,
+struct ActiveConnGuard {
+    meter: Arc<TrafficMeter>,
+}
+
+impl ActiveConnGuard {
+    fn new(meter: Arc<TrafficMeter>) -> Self {
+        meter.record_conn_open();
+        Self { meter }
+    }
+}
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.meter.record_conn_close();
     }
 }
 
@@ -660,13 +722,14 @@ fn connect_upstream(host: &str, port: u16) -> Option<TcpStream> {
 fn copy_one_way(
     mut src: TcpStream,
     mut dst: TcpStream,
-    state: Arc<Mutex<AppState>>,
+    locked_flag: Arc<AtomicBool>,
+    traffic_meter: Arc<TrafficMeter>,
     stop_flag: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
 ) {
     let mut buf = [0u8; 16384];
     while !done.load(Ordering::Relaxed) && !stop_flag.load(Ordering::Relaxed) {
-        if is_state_locked_fast(&state) {
+        if locked_flag.load(Ordering::Acquire) {
             done.store(true, Ordering::Relaxed);
             let _ = src.shutdown(Shutdown::Both);
             let _ = dst.shutdown(Shutdown::Both);
@@ -684,6 +747,7 @@ fn copy_one_way(
                     let _ = dst.shutdown(Shutdown::Both);
                     return;
                 }
+                traffic_meter.record_bytes(n as u64);
             }
             Err(ref e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
@@ -706,7 +770,8 @@ fn copy_one_way(
 fn splice_streams(
     client: TcpStream,
     upstream: TcpStream,
-    state: Arc<Mutex<AppState>>,
+    locked_flag: Arc<AtomicBool>,
+    traffic_meter: Arc<TrafficMeter>,
     stop_flag: Arc<AtomicBool>,
 ) {
     let _ = client.set_nodelay(true);
@@ -722,20 +787,22 @@ fn splice_streams(
 
     let done = Arc::new(AtomicBool::new(false));
     let done_bg = Arc::clone(&done);
-    let state_bg = Arc::clone(&state);
+    let locked_bg = Arc::clone(&locked_flag);
+    let meter_bg = Arc::clone(&traffic_meter);
     let stop_bg = Arc::clone(&stop_flag);
 
     let bg = thread::spawn(move || {
-        copy_one_way(upstream, client, state_bg, stop_bg, done_bg);
+        copy_one_way(upstream, client, locked_bg, meter_bg, stop_bg, done_bg);
     });
 
-    copy_one_way(client_r, upstream_w, state, stop_flag, done);
+    copy_one_way(client_r, upstream_w, locked_flag, traffic_meter, stop_flag, done);
     let _ = bg.join();
 }
 
 fn handle_tls_passthrough(
     mut client: TcpStream,
-    state: Arc<Mutex<AppState>>,
+    locked_flag: Arc<AtomicBool>,
+    traffic_meter: Arc<TrafficMeter>,
     stop_flag: Arc<AtomicBool>,
 ) {
     let _ = client.set_read_timeout(Some(Duration::from_secs(3)));
@@ -757,12 +824,15 @@ fn handle_tls_passthrough(
     if upstream.write_all(&hello_bytes).is_err() {
         return;
     }
-    splice_streams(client, upstream, state, stop_flag);
+    let _conn_guard = ActiveConnGuard::new(Arc::clone(&traffic_meter));
+    traffic_meter.record_bytes(hello_bytes.len() as u64);
+    splice_streams(client, upstream, locked_flag, traffic_meter, stop_flag);
 }
 
 fn handle_http_passthrough(
     mut client: TcpStream,
-    state: Arc<Mutex<AppState>>,
+    locked_flag: Arc<AtomicBool>,
+    traffic_meter: Arc<TrafficMeter>,
     stop_flag: Arc<AtomicBool>,
 ) {
     let _ = client.set_read_timeout(Some(Duration::from_secs(3)));
@@ -784,7 +854,9 @@ fn handle_http_passthrough(
     if upstream.write_all(&initial_bytes).is_err() {
         return;
     }
-    splice_streams(client, upstream, state, stop_flag);
+    let _conn_guard = ActiveConnGuard::new(Arc::clone(&traffic_meter));
+    traffic_meter.record_bytes(initial_bytes.len() as u64);
+    splice_streams(client, upstream, locked_flag, traffic_meter, stop_flag);
 }
 
 fn spawn_listener(
@@ -793,6 +865,8 @@ fn spawn_listener(
     is_service: bool,
     tls_slot: SharedTlsConfig,
     state: Arc<Mutex<AppState>>,
+    locked_flag: Arc<AtomicBool>,
+    traffic_meter: Arc<TrafficMeter>,
     disable_triggered: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
 ) {
@@ -809,6 +883,8 @@ fn spawn_listener(
                     let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
                     let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
                     let st = Arc::clone(&state);
+                    let lf = Arc::clone(&locked_flag);
+                    let tm = Arc::clone(&traffic_meter);
                     let dis = Arc::clone(&disable_triggered);
                     let slot = Arc::clone(&tls_slot);
                     let stop = Arc::clone(&stop_flag);
@@ -821,7 +897,7 @@ fn spawn_listener(
                             if is_state_locked(&st) {
                                 handle_stream(tcp, is_service, st, slot, dis);
                             } else {
-                                handle_http_passthrough(tcp, st, stop);
+                                handle_http_passthrough(tcp, lf, tm, stop);
                             }
                         }
                         ListenerKind::InterceptHttps => {
@@ -834,7 +910,7 @@ fn spawn_listener(
                                     }
                                 }
                             } else {
-                                handle_tls_passthrough(tcp, st, stop);
+                                handle_tls_passthrough(tcp, lf, tm, stop);
                             }
                         }
                     });
@@ -858,9 +934,13 @@ pub fn start_all_servers(
     stop_flag: Arc<AtomicBool>,
 ) -> SharedTlsConfig {
     let no_ca = tls::is_no_ca_mode(is_service);
-    let initial_sites = {
+    let (initial_sites, locked_flag, traffic_meter) = {
         let st = state.lock().unwrap();
-        st.data.blocked_sites.clone()
+        (
+            st.data.blocked_sites.clone(),
+            Arc::clone(&st.locked_flag),
+            Arc::clone(&st.traffic_meter),
+        )
     };
 
     let initial_tls = if no_ca {
@@ -887,6 +967,8 @@ pub fn start_all_servers(
             is_service,
             Arc::clone(&tls_slot),
             Arc::clone(&state),
+            Arc::clone(&locked_flag),
+            Arc::clone(&traffic_meter),
             Arc::clone(&disable_triggered),
             Arc::clone(&stop_flag),
         );

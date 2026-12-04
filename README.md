@@ -6,7 +6,7 @@
 
 **A cross-platform, system-wide focus tool for Windows, macOS, and Linux that takes over distracting sites with an adaptive Sudoku. No skip.**
 
-Want 10 minutes on Instagram, X, Reddit, YouTube, or any distracting site you add? Solve a puzzle at your current rank. Want 20 minutes? Beat a **Stretch** puzzle one tier above you to rank up. Want 30 minutes? Solve a 0-clue **Killer Sudoku**. Stuck? Click **Hint** to learn the exact human technique you're missing—never a raw answer dump.
+Want 10 minutes on Instagram, X, Reddit, YouTube, or any distracting site you add? Solve a puzzle at your current rank. Want 20 minutes? Beat a **Stretch** puzzle one tier above you to rank up. Want 30 minutes? Solve a 0-clue **Killer Sudoku**. Stuck? Click **Hint** to learn the exact human technique you're missing—never a raw answer dump. Unused minutes bank automatically when you close the tab or click **Pause & bank**, so your effort is never wasted in the background.
 
 ---
 
@@ -67,6 +67,7 @@ Monolith compiles to a single native Rust executable (`~1.2 MB`) and enforces sy
    - **Killer Sudoku:** Contiguous sum cages (no repeated digits per cage) verified for uniqueness, targeting 0–4 given clues, worth **30 min** of access.
    - **Hint Coach:** Teaches the exact human solving technique for the next step (never a raw answer dump).
    - **Server-side verification:** Solutions are never sent to the browser.
+3. **Time Banking:** Earned minutes are banked automatically when you close the tab, go idle, sleep your machine, or click **Pause & bank**—so your effort is never wasted in the background. Next time you open a blocked site, click **Use banked time** to resume immediately without solving another puzzle.
 
 ---
 

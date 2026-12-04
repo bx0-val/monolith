@@ -3,7 +3,7 @@
 ## Positioning
 - **Name:** Monolith
 - **One-liner:** A cross-platform (Windows, macOS, Linux), system-wide focus tool that replaces distracting sites with an adaptive Sudoku. No skip.
-- **Core Thesis (The Ratchet):** Easy to lock, hard to unlock. One click to install or add any distracting site; solve an adaptive Sudoku (10 min at your current rank, 20 min for a Stretch puzzle one tier up, 30 min for 0-clue Killer) to earn access, remove a site, or uninstall.
+- **Core Thesis (The Ratchet):** Easy to lock, hard to unlock. One click to install or add any distracting site; solve an adaptive Sudoku (10 min at your current rank, 20 min for a Stretch puzzle one tier up, 30 min for 0-clue Killer) to earn access, remove a site, or uninstall. Unused minutes bank automatically when you close the tab or click **Pause & bank**, so earned time is never wasted in the background.
 - **Repo:** https://github.com/bx0-val/monolith
 
 ---
@@ -68,6 +68,7 @@ Monolith is a cross-platform, single-binary Rust tool (Windows, macOS, Linux) th
 - **Browser takeover (optional):** Redirects blocked domains to loopback and serves an archival paper-and-ink Sudoku directly over HTTPS (`:443`) using a locally generated per-device Root CA (or install with `--no-ca` for block-only mode). Solving the puzzle lifts the lock and reloads the tab into the real site for 10, 20, or 30 minutes.
 - **Asymmetric friction (ratchet):** Adding any distracting domain (`reddit.com`, `youtube.com`, `x.com`, etc.) in the Sites tab is instant (and hot-reloads the local leaf TLS cert). Removing a site or uninstalling Monolith requires solving a separate Sudoku. Service hardening prevents casual stop commands, and `state.json` is locked to `SYSTEM` / `root`.
 - **Adaptive 4-tier puzzle engine & Hint Coach:** Generates guaranteed-unique Classic Sudokus across 4 logic-graded tiers (**10 min** at your current rank, **20 min** for a Stretch puzzle one tier up to rank up) and 0-clue Killer Sudokus (**30 min**). Includes a **Hint Coach** that explains the next human solving technique without spoiling the answer. Solutions are verified strictly server-side.
+- **Time Banking:** Earned minutes bank automatically when you close the tab, go idle, sleep your machine, or click **Pause & bank**—so your effort is never wasted in the background. Reopening a blocked site lets you resume with one click (**Use banked time**) instead of solving another puzzle.
 
 Repo (MIT): https://github.com/bx0-val/monolith
 
@@ -85,7 +86,7 @@ I realized I couldn't trust myself with Chrome extensions because I'd just toggl
 
 So I built **Monolith** (free, open-source, Windows / macOS / Linux).
 
-Whenever I open a blocked site (`instagram.com`, `x.com`, `reddit.com`, `youtube.com`, or any site I add) in any browser, the tab itself turns into a clean, minimalist Sudoku. No skip button—if I'm stuck, the built-in **Hint Coach** teaches me the exact solving technique instead of dumping the answer. Solve at my current rank for **10 minutes**, beat a **Stretch** puzzle one tier up for **20 minutes** and a rank-up, or tackle a **0-clue Killer Sudoku** for **30 minutes**, and then it locks again automatically.
+Whenever I open a blocked site (`instagram.com`, `x.com`, `reddit.com`, `youtube.com`, or any site I add) in any browser, the tab itself turns into a clean, minimalist Sudoku. No skip button—if I'm stuck, the built-in **Hint Coach** teaches me the exact solving technique instead of dumping the answer. Solve at my current rank for **10 minutes**, beat a **Stretch** puzzle one tier up for **20 minutes** and a rank-up, or tackle a **0-clue Killer Sudoku** for **30 minutes**. With **Time Banking**, unused minutes bank automatically when I close the tab or click **Pause & bank**, so my effort is never wasted in the background.
 
 The key design idea is **asymmetric friction**:
 - Adding any distracting site (`reddit.com`, `tiktok.com`, `youtube.com`, etc.) takes 1 click.
@@ -103,4 +104,4 @@ GitHub (open source, 1-line install): https://github.com/bx0-val/monolith
 - **Name:** Monolith
 - **Tagline:** Earn your dopamine. Block distracting sites behind adaptive Sudoku.
 - **Topics:** Productivity, Open Source, Developer Tools, Focus
-- **Description:** Monolith is a cross-platform, system-wide focus tool built in Rust (Windows, macOS, Linux). When you open Instagram, X, Reddit, YouTube, or any distracting site you add, the browser tab becomes a clean, adaptive Sudoku. Solve at your current rank for 10 minutes, beat a Stretch puzzle one tier up for 20 minutes and a rank-up, or solve a 0-clue Killer Sudoku for 30 minutes—with a built-in Hint Coach that teaches techniques instead of spoiling answers. Adding sites is instant; removing a site or disabling Monolith requires solving another Sudoku.
+- **Description:** Monolith is a cross-platform, system-wide focus tool built in Rust (Windows, macOS, Linux). When you open Instagram, X, Reddit, YouTube, or any distracting site you add, the browser tab becomes a clean, adaptive Sudoku. Solve at your current rank for 10 minutes, beat a Stretch puzzle one tier up for 20 minutes and a rank-up, or solve a 0-clue Killer Sudoku for 30 minutes—with a built-in Hint Coach that teaches techniques instead of spoiling answers, and Time Banking so unused minutes save automatically when you close the tab or click Pause & bank. Adding sites is instant; removing a site or disabling Monolith requires solving another Sudoku.
