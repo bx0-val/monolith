@@ -141,6 +141,7 @@ pub struct AppState {
     pub active_session: Option<ActiveSession>,
     pub locked_flag: Arc<AtomicBool>,
     pub traffic_meter: Arc<TrafficMeter>,
+    pub last_expired_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -149,6 +150,7 @@ pub struct PublicStateResponse {
     pub session_active: bool,
     pub banked_seconds: u64,
     pub auto_bank_active: bool,
+    pub recently_expired: bool,
     pub remaining_seconds: u64,
     pub is_service: bool,
     pub no_ca: bool,
@@ -257,6 +259,7 @@ impl AppState {
             active_session: None,
             locked_flag: Arc::new(AtomicBool::new(true)),
             traffic_meter: Arc::new(TrafficMeter::default()),
+            last_expired_at: None,
         };
         st.save();
         st
@@ -326,6 +329,7 @@ impl AppState {
             session_start_conns: conns,
         });
         self.locked_flag.store(false, Ordering::Release);
+        self.last_expired_at = None;
         self.data.unlock_sessions += 1;
         self.save();
         Ok(self.data.banked_seconds)
@@ -370,6 +374,7 @@ impl AppState {
                 .saturating_add(secs)
                 .min(MAX_BANKED_SECONDS);
             self.locked_flag.store(false, Ordering::Release);
+            self.last_expired_at = None;
             self.save();
         } else if new_bank > 0 {
             let _ = self.start_session_at(now);
@@ -407,6 +412,7 @@ impl AppState {
 
         if self.data.banked_seconds == 0 {
             self.locked_flag.store(true, Ordering::Release);
+            self.last_expired_at = Some(now);
             self.save();
             return SessionTick::Expired;
         }
@@ -686,12 +692,18 @@ impl AppState {
             .active_session
             .as_ref()
             .is_some_and(|s| s.saw_passthrough);
+        let recently_expired = !session_active
+            && banked_seconds == 0
+            && self
+                .last_expired_at
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(180));
         let tier = self.current_tier();
         PublicStateResponse {
             locked: !session_active,
             session_active,
             banked_seconds,
             auto_bank_active,
+            recently_expired,
             remaining_seconds: self.remaining_seconds(),
             is_service: self.is_service,
             no_ca: crate::tls::is_no_ca_mode(self.is_service),
@@ -733,6 +745,7 @@ mod tests {
             active_session: None,
             locked_flag: Arc::new(AtomicBool::new(true)),
             traffic_meter: Arc::new(TrafficMeter::default()),
+            last_expired_at: None,
         };
         (st, tmp)
     }
