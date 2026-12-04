@@ -44,8 +44,8 @@ fi
 
 echo ""
 echo "Monolith will install:"
-echo "  - Hardened root background daemon (launchd on macOS / systemd on Linux)"
-echo "  - Kernel firewall rules (PF on macOS / nftables on Linux) + /etc/hosts entries"
+echo "  - Hardened background system service (launchd on macOS / systemd on Linux)"
+echo "  - OS firewall rules (PF on macOS / nftables on Linux) + /etc/hosts entries"
 if [ "$NO_CA" = "1" ]; then
   echo "  - Mode: --no-ca (block-only, no Root CA installed; solve at http://127.0.0.1:47391)"
 else
@@ -61,7 +61,7 @@ echo "Downloading Monolith (${ASSET})..."
 curl -fSL "$URL" -o "$TMP"
 chmod +x "$TMP"
 
-echo "Installing Monolith kernel focus guard..."
+echo "Installing Monolith system-wide focus guard..."
 if [ "$NO_CA" = "1" ]; then
   "$TMP" install --no-ca
 else
@@ -74,5 +74,5 @@ echo "Monolith is active."
 if [ "$NO_CA" = "1" ]; then
   echo "Open http://127.0.0.1:47391 to solve puzzles or manage sites."
 else
-  echo "Open https://instagram.com, https://x.com, or http://127.0.0.1:47391."
+  echo "Open any blocked site (e.g. https://instagram.com, https://x.com) or http://127.0.0.1:47391."
 fi

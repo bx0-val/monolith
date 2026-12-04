@@ -12,7 +12,7 @@ $tmp = Join-Path $env:TEMP 'monolith-installer.exe'
 Write-Host ''
 Write-Host 'Monolith will install:' -ForegroundColor White
 Write-Host '  - Hardened NT AUTHORITY\SYSTEM Windows Service (MonolithGuard)'
-Write-Host '  - Windows Filtering Platform (WFP) kernel firewall rules + hosts entries'
+Write-Host '  - OS firewall rules via Windows Filtering Platform (WFP) + hosts entries'
 if ($noCa) {
     Write-Host '  - Mode: --no-ca (block-only, no Root CA installed; solve at http://127.0.0.1:47391)'
 } else {

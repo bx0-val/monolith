@@ -567,8 +567,16 @@
   ];
 
   const host = window.location.hostname.replace(/^www\./, '');
-  const isInterceptedSite = host && host !== '127.0.0.1' && host !== 'localhost';
+  const isInterceptedSite = host && host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]' && host !== '::1';
   let initializedView = false;
+  let statePollerId = null;
+
+  function stopStatePolling() {
+    if (statePollerId !== null) {
+      clearInterval(statePollerId);
+      statePollerId = null;
+    }
+  }
 
   if (isInterceptedSite) {
     document.getElementById('siteHost').textContent = host;
@@ -1027,6 +1035,11 @@
         if (data.disabled) {
           setFeedback('Monolith disabled. Reloading...', 'ok');
           if (isInterceptedSite) {
+            stopStatePolling();
+            if (draftTimer) {
+              clearTimeout(draftTimer);
+              draftTimer = null;
+            }
             setTimeout(() => window.location.reload(), 1400);
           }
         } else if (currentView === 'remove_site') {
@@ -1034,8 +1047,13 @@
           await fetchState();
           switchView('sites');
         } else if (isInterceptedSite) {
+          stopStatePolling();
+          if (draftTimer) {
+            clearTimeout(draftTimer);
+            draftTimer = null;
+          }
           setFeedback(`${data.message} Opening ${host}...`, 'ok');
-          setTimeout(() => window.location.reload(), 1000);
+          setTimeout(() => window.location.reload(), 250);
         } else {
           setFeedback(data.message, 'ok');
           await fetchState();
@@ -1078,6 +1096,11 @@
       const next = await res.json();
       const prevId = activeChallenge()?.id;
       appState = next;
+      if (isInterceptedSite && !appState.locked) {
+        stopStatePolling();
+        window.location.reload();
+        return;
+      }
       syncUnlockedBar();
 
       // In --no-ca mode on localhost, allow solving challenges directly in the app
@@ -1160,7 +1183,7 @@
   });
 
   fetchState();
-  setInterval(fetchState, 1000);
+  statePollerId = setInterval(fetchState, 1000);
 </script>
 </body>
 </html>

@@ -1,8 +1,8 @@
 [package]
 name = "monolith"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
-description = "Cross-platform kernel-level & HTTPS browser-takeover focus enforcer gated by Diabolical & Killer Sudoku"
+description = "Cross-platform system-wide & HTTPS browser-takeover focus enforcer gated by Diabolical & Killer Sudoku"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }

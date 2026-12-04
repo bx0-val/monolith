@@ -8,10 +8,10 @@ Monolith enforces focus at the operating system level so that disabling it in a 
 
 When installed in default mode, Monolith configures:
 
-1. **Privileged background daemon** (`NT AUTHORITY\SYSTEM` on Windows, `root` `launchd` LaunchDaemon on macOS, `root` `systemd` service on Linux) with tamper hardening so casual stop commands fail.
-2. **Kernel firewall rules** (Windows Filtering Platform `tcpip.sys` / macOS PF anchor `com.monolith` / Linux `nftables` `table inet monolith`) blocking outbound traffic to resolved IPs of locked sites.
+1. **Privileged background system service** (`NT AUTHORITY\SYSTEM` on Windows, `root` `launchd` LaunchDaemon on macOS, `root` `systemd` service on Linux) with tamper hardening so casual stop commands fail.
+2. **OS firewall rules** (Windows Filtering Platform (WFP) rules via the Base Filtering Engine / macOS PF anchor `com.monolith` / Linux `nftables` `table inet monolith`) blocking outbound traffic to resolved IPs of locked sites.
 3. **System `hosts` entries** delimited by `# === BEGIN MONOLITH GUARD ===` / `# === END MONOLITH GUARD ===`.
-4. **Local per-machine Root CA (`Monolith Local CA`)** — *optional, disabled with `--no-ca`*. Generated uniquely on your device at install time, used solely to serve the Monolith Sudoku UI over loopback HTTPS (`127.0.0.1:443` / `[::1]:443`) so `https://instagram.com` and `https://x.com` become the Sudoku tab directly without certificate warnings.
+4. **Local per-machine Root CA (`Monolith Local CA`)** — *optional, disabled with `--no-ca`*. Generated uniquely on your device at install time, used solely to serve the Monolith Sudoku UI over loopback HTTPS (`127.0.0.1:443` / `[::1]:443`) so blocked domains (e.g., `https://instagram.com`, `https://x.com`, or any site you add) become the Sudoku tab directly without certificate warnings.
 
 ---
 
@@ -32,13 +32,13 @@ Install in **`--no-ca` (block-only) mode**:
   ```sh
   curl -fsSL https://raw.githubusercontent.com/bx0-val/monolith/main/install.sh | sudo MONOLITH_NO_CA=1 sh
   ```
-In `--no-ca` mode, Monolith never creates or installs a CA certificate. Blocked sites are dropped at the kernel firewall + `hosts` (`0.0.0.0`), and you solve puzzles at `http://127.0.0.1:47391` (or via the Start Menu shortcut).
+In `--no-ca` mode, Monolith never creates or installs a CA certificate. Blocked sites are dropped via the OS firewall + `hosts` (`0.0.0.0`), and you solve puzzles at `http://127.0.0.1:47391` (or via the Start Menu shortcut).
 
 ---
 
 ## Emergency Recovery (Machine Owners)
 
-The intended way to remove Monolith is to solve the **Turn off** Diabolical Sudoku inside the app, which cleanly reverses every OS change.
+The intended way to remove Monolith is to solve the **Turn off** Sudoku inside the app, which cleanly reverses every OS change.
 
 If you are a machine owner or sysadmin who needs emergency removal without solving the puzzle:
 
