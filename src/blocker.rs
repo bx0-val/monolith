@@ -163,14 +163,16 @@ fn resolve_domain_raw_dns(domain: &str, qtype: u16) -> Vec<IpAddr> {
         }
         let ancount = u16::from_be_bytes([buf[6], buf[7]]) as usize;
         let mut pos = 12;
+        let mut q_jumped = false;
         while pos < len && buf[pos] != 0 {
             if buf[pos] & 0xC0 == 0xC0 {
                 pos += 2;
+                q_jumped = true;
                 break;
             }
             pos += (buf[pos] as usize) + 1;
         }
-        if pos < len && buf[pos] == 0 {
+        if !q_jumped && pos < len && buf[pos] == 0 {
             pos += 1;
         }
         pos += 4;
@@ -179,14 +181,16 @@ fn resolve_domain_raw_dns(domain: &str, qtype: u16) -> Vec<IpAddr> {
             if pos >= len {
                 break;
             }
+            let mut a_jumped = false;
             while pos < len && buf[pos] != 0 {
                 if buf[pos] & 0xC0 == 0xC0 {
                     pos += 2;
+                    a_jumped = true;
                     break;
                 }
                 pos += (buf[pos] as usize) + 1;
             }
-            if pos < len && buf[pos] == 0 {
+            if !a_jumped && pos < len && buf[pos] == 0 {
                 pos += 1;
             }
             if pos + 10 > len {
