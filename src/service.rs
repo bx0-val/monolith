@@ -179,6 +179,12 @@ pub fn run_daemon_loop(is_service: bool, stop_flag: Arc<AtomicBool>) {
         let transitioning_to_lock = is_locked && was_locked == Some(false);
         let mut dns_refreshed = false;
 
+        if transitioning_to_lock {
+            // Immediately sever all active passthrough sockets at t=0ms so browsers evict
+            // stale HTTP/2 connections before the user's very first refresh.
+            server::shutdown_all_passthrough_tunnels();
+        }
+
         if sites_changed {
             // Clear rolling cache on site list edits so removed sites are immediately unblocked.
             rolling_ips.clear();

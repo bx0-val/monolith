@@ -1184,15 +1184,26 @@
         bar.style.display = 'flex';
         main.innerHTML = `<span class="time">${formatTimer(bankedSeconds)}</span> banked`;
         sub.style.display = 'none';
+        btn.style.display = '';
         btn.className = 'primary-btn';
         btn.textContent = 'Use banked time';
         statusActionMode = 'use_bank';
+      } else if (!sessionActive && bankedSeconds === 0 && appState.recently_expired) {
+        bar.style.display = 'flex';
+        main.textContent = "Time's up";
+        sub.textContent = 'Solve a puzzle to earn more time.';
+        sub.style.display = 'block';
+        btn.style.display = 'none';
+        statusActionMode = null;
       } else {
         bar.style.display = 'none';
+        btn.style.display = '';
         statusActionMode = null;
       }
       return;
     }
+
+    btn.style.display = '';
 
     if (sessionActive) {
       const secs = (typeof appState.remaining_seconds === 'number' && appState.remaining_seconds > 0)

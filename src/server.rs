@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -436,6 +437,7 @@ fn handle_stream<S: Read + Write>(
                 let mut st = state.lock().unwrap();
                 st.pause_and_bank()
             };
+            shutdown_all_passthrough_tunnels();
             let msg = if banked > 0 {
                 format!("Paused and banked ({}s saved).", banked)
             } else {
@@ -459,13 +461,19 @@ fn handle_stream<S: Read + Write>(
             write_http_response(&mut stream, 200, "OK", "image/x-icon", FAVICON_ICO);
         }
         ("GET", _) => {
-            write_http_response(
-                &mut stream,
-                200,
-                "OK",
-                "text/html; charset=utf-8",
-                UI_HTML.as_bytes(),
+            let header = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: text/html; charset=utf-8\r\n\
+                 Content-Length: {}\r\n\
+                 Cache-Control: no-store, no-cache, must-revalidate\r\n\
+                 Pragma: no-cache\r\n\
+                 Clear-Site-Data: \"cache\"\r\n\
+                 Connection: close\r\n\r\n",
+                UI_HTML.len()
             );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(UI_HTML.as_bytes());
+            let _ = stream.flush();
         }
         _ => {
             write_http_response(&mut stream, 405, "Method Not Allowed", "text/plain", b"");
@@ -767,6 +775,50 @@ fn copy_one_way(
     let _ = dst.shutdown(Shutdown::Both);
 }
 
+fn active_tunnels() -> &'static Mutex<HashMap<u64, (TcpStream, TcpStream)>> {
+    static TUNNELS: OnceLock<Mutex<HashMap<u64, (TcpStream, TcpStream)>>> = OnceLock::new();
+    TUNNELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_TUNNEL_ID: AtomicU64 = AtomicU64::new(1);
+
+struct ActiveTunnelGuard {
+    id: u64,
+}
+
+impl ActiveTunnelGuard {
+    fn register(client: &TcpStream, upstream: &TcpStream) -> Option<Self> {
+        let c = client.try_clone().ok()?;
+        let u = upstream.try_clone().ok()?;
+        let id = NEXT_TUNNEL_ID.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut guard) = active_tunnels().lock() {
+            guard.insert(id, (c, u));
+        }
+        Some(Self { id })
+    }
+}
+
+impl Drop for ActiveTunnelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = active_tunnels().lock() {
+            guard.remove(&self.id);
+        }
+    }
+}
+
+/// Immediately shut down every active passthrough tunnel (client + upstream sockets)
+/// so browsers evict stale HTTP/2 keep-alive connections at t=0ms on expiry/pause.
+pub fn shutdown_all_passthrough_tunnels() {
+    let drained: Vec<(TcpStream, TcpStream)> = {
+        let mut guard = active_tunnels().lock().unwrap_or_else(|e| e.into_inner());
+        guard.drain().map(|(_, pair)| pair).collect()
+    };
+    for (c, u) in drained {
+        let _ = c.shutdown(Shutdown::Both);
+        let _ = u.shutdown(Shutdown::Both);
+    }
+}
+
 fn splice_streams(
     client: TcpStream,
     upstream: TcpStream,
@@ -776,10 +828,12 @@ fn splice_streams(
 ) {
     let _ = client.set_nodelay(true);
     let _ = upstream.set_nodelay(true);
-    let _ = client.set_read_timeout(Some(Duration::from_secs(1)));
-    let _ = upstream.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = client.set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = upstream.set_read_timeout(Some(Duration::from_millis(250)));
     let _ = client.set_write_timeout(Some(Duration::from_secs(5)));
     let _ = upstream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let _tunnel_guard = ActiveTunnelGuard::register(&client, &upstream);
 
     let (Ok(client_r), Ok(upstream_w)) = (client.try_clone(), upstream.try_clone()) else {
         return;
