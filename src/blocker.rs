@@ -507,7 +507,7 @@ mod platform {
         FwpmProviderAdd0, FwpmProviderDeleteByKey0, FwpmProviderGetByKey0, FwpmSubLayerAdd0,
         FwpmSubLayerDeleteByKey0, FwpmSubLayerGetByKey0, FwpmTransactionAbort0,
         FwpmTransactionBegin0, FwpmTransactionCommit0, FWPM_CONDITION_IP_REMOTE_ADDRESS,
-        FWPM_DISPLAY_DATA0, FWPM_FILTER0, FWPM_FILTER_CONDITION0, FWPM_FILTER_ENUM_TEMPLATE0,
+        FWPM_DISPLAY_DATA0, FWPM_FILTER0, FWPM_FILTER_CONDITION0,
         FWPM_FILTER_FLAG_PERSISTENT, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
         FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_OUTBOUND_TRANSPORT_V4,
         FWPM_LAYER_OUTBOUND_TRANSPORT_V6, FWPM_PROVIDER0, FWPM_PROVIDER_FLAG_PERSISTENT,
@@ -648,19 +648,11 @@ mod platform {
     }
 
     unsafe fn clear_wfp_filters(engine: HANDLE) -> Result<usize, String> {
-        let mut provider_key = MONOLITH_PROVIDER_GUID;
-        let template = FWPM_FILTER_ENUM_TEMPLATE0 {
-            providerKey: &mut provider_key,
-            layerKey: GUID::zeroed(),
-            flags: 0,
-            numFilterConditions: 0,
-            filterCondition: ptr::null_mut(),
-            actionMask: 0xFFFF_FFFF,
-            calloutKey: ptr::null_mut(),
-            ..Default::default()
-        };
         let mut enum_handle = HANDLE::default();
-        let res = FwpmFilterCreateEnumHandle0(engine, Some(&template), &mut enum_handle);
+        // Passing `None` as the enum template enumerates all filters without
+        // triggering FWP_E_INVALID_FLAGS (0x80320004) on actionMask/flags;
+        // we match strictly on Monolith's providerKey / subLayerKey below.
+        let res = FwpmFilterCreateEnumHandle0(engine, None, &mut enum_handle);
         if res != ERROR_SUCCESS.0 {
             return Err(format!("FwpmFilterCreateEnumHandle0 failed: 0x{:08X}", res));
         }
@@ -682,12 +674,17 @@ mod platform {
             for i in 0..returned as usize {
                 let filter = *entries.add(i);
                 if !filter.is_null() {
-                    let fid = (*filter).filterId;
-                    let del_res = FwpmFilterDeleteById0(engine, fid);
-                    if del_res == ERROR_SUCCESS.0 {
-                        deleted += 1;
-                    } else if first_delete_err.is_none() {
-                        first_delete_err = Some(del_res);
+                    let matches_provider = !(*filter).providerKey.is_null()
+                        && *(*filter).providerKey == MONOLITH_PROVIDER_GUID;
+                    let matches_sublayer = (*filter).subLayerKey == MONOLITH_SUBLAYER_GUID;
+                    if matches_provider || matches_sublayer {
+                        let fid = (*filter).filterId;
+                        let del_res = FwpmFilterDeleteById0(engine, fid);
+                        if del_res == ERROR_SUCCESS.0 {
+                            deleted += 1;
+                        } else if first_delete_err.is_none() {
+                            first_delete_err = Some(del_res);
+                        }
                     }
                 }
             }
