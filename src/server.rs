@@ -24,6 +24,15 @@ struct SolveRequest {
     target: String,
     grid: Vec<u8>,
     domain: Option<String>,
+    #[serde(default)]
+    allowances: Option<[u64; 3]>,
+}
+
+#[derive(Deserialize)]
+struct AllowancesRequest {
+    standard: u64,
+    stretch: u64,
+    killer: u64,
 }
 
 #[derive(Deserialize)]
@@ -275,16 +284,145 @@ fn handle_stream<S: Read + Write>(
                 }
             }
         }
+        ("POST", "/api/setup") => {
+            let body_str = String::from_utf8_lossy(&body_buf);
+            match serde_json::from_str::<AllowancesRequest>(&body_str) {
+                Ok(payload) => {
+                    let res = {
+                        let mut st = state.lock().unwrap();
+                        st.complete_setup(payload.standard, payload.stretch, payload.killer)
+                    };
+                    match res {
+                        Ok((s, st_m, k)) => {
+                            let resp = serde_json::to_vec(&ApiResponse {
+                                ok: true,
+                                message: format!(
+                                    "Allowances locked in ({}m / {}m / {}m).",
+                                    s, st_m, k
+                                ),
+                                disabled: false,
+                            })
+                            .unwrap();
+                            write_http_response(
+                                &mut stream,
+                                200,
+                                "OK",
+                                "application/json; charset=utf-8",
+                                &resp,
+                            );
+                        }
+                        Err(msg) => {
+                            let resp = serde_json::to_vec(&ApiResponse {
+                                ok: false,
+                                message: msg,
+                                disabled: false,
+                            })
+                            .unwrap();
+                            write_http_response(
+                                &mut stream,
+                                400,
+                                "Bad Request",
+                                "application/json; charset=utf-8",
+                                &resp,
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
+                    let resp = serde_json::to_vec(&ApiResponse {
+                        ok: false,
+                        message: "Invalid allowances payload.".to_string(),
+                        disabled: false,
+                    })
+                    .unwrap();
+                    write_http_response(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        "application/json; charset=utf-8",
+                        &resp,
+                    );
+                }
+            }
+        }
+        ("POST", "/api/allowances") => {
+            let body_str = String::from_utf8_lossy(&body_buf);
+            match serde_json::from_str::<AllowancesRequest>(&body_str) {
+                Ok(payload) => {
+                    let res = {
+                        let mut st = state.lock().unwrap();
+                        st.tighten_allowances(payload.standard, payload.stretch, payload.killer)
+                    };
+                    match res {
+                        Ok((s, st_m, k)) => {
+                            let resp = serde_json::to_vec(&ApiResponse {
+                                ok: true,
+                                message: format!(
+                                    "Allowances tightened ({}m / {}m / {}m).",
+                                    s, st_m, k
+                                ),
+                                disabled: false,
+                            })
+                            .unwrap();
+                            write_http_response(
+                                &mut stream,
+                                200,
+                                "OK",
+                                "application/json; charset=utf-8",
+                                &resp,
+                            );
+                        }
+                        Err(msg) => {
+                            let status = if msg.contains("Diabolical Sudoku") {
+                                (403, "Forbidden")
+                            } else {
+                                (400, "Bad Request")
+                            };
+                            let resp = serde_json::to_vec(&ApiResponse {
+                                ok: false,
+                                message: msg,
+                                disabled: false,
+                            })
+                            .unwrap();
+                            write_http_response(
+                                &mut stream,
+                                status.0,
+                                status.1,
+                                "application/json; charset=utf-8",
+                                &resp,
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
+                    let resp = serde_json::to_vec(&ApiResponse {
+                        ok: false,
+                        message: "Invalid allowances payload.".to_string(),
+                        disabled: false,
+                    })
+                    .unwrap();
+                    write_http_response(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        "application/json; charset=utf-8",
+                        &resp,
+                    );
+                }
+            }
+        }
         ("POST", "/api/solve") => {
             let body_str = String::from_utf8_lossy(&body_buf);
             match serde_json::from_str::<SolveRequest>(&body_str) {
                 Ok(payload) => {
+                    let allowances_tuple = payload.allowances.map(|a| (a[0], a[1], a[2]));
                     let (res, sites, locked) = {
                         let mut st = state.lock().unwrap();
                         let r = st.submit_solution(
                             &payload.target,
                             &payload.grid,
                             payload.domain.as_deref(),
+                            allowances_tuple,
                         );
                         let s = st.data.blocked_sites.clone();
                         let l = st.check_timer_and_lock_state();
@@ -295,9 +433,27 @@ fn handle_stream<S: Read + Write>(
                             disable_triggered.store(true, Ordering::Relaxed);
                             let resp = serde_json::to_vec(&ApiResponse {
                                 ok: true,
-                                message: "Monolith disabled. Removing Ring-0 filters and restoring access."
+                                message: "Monolith disabled. Removing OS firewall rules and restoring access."
                                     .to_string(),
                                 disabled: true,
+                            })
+                            .unwrap();
+                            write_http_response(
+                                &mut stream,
+                                200,
+                                "OK",
+                                "application/json; charset=utf-8",
+                                &resp,
+                            );
+                        }
+                        Ok(SolveOutcome::UpdatedAllowances(s, st_m, k)) => {
+                            let resp = serde_json::to_vec(&ApiResponse {
+                                ok: true,
+                                message: format!(
+                                    "Allowances updated ({}m / {}m / {}m).",
+                                    s, st_m, k
+                                ),
+                                disabled: false,
                             })
                             .unwrap();
                             write_http_response(

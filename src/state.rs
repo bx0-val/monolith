@@ -12,9 +12,15 @@ use crate::sudoku::{
     PublicChallenge, PuzzleChallenge, TechniqueHint,
 };
 
-pub const STANDARD_UNLOCK_SECS: u64 = 10 * 60; // 10 minutes (current rank)
-pub const STRETCH_UNLOCK_SECS: u64 = 20 * 60;  // 20 minutes (+1 tier stretch)
-pub const KILLER_UNLOCK_SECS: u64 = 30 * 60;   // 30 minutes (Killer Sudoku)
+pub const DEFAULT_STANDARD_MINS: u64 = 10;
+pub const DEFAULT_STRETCH_MINS: u64 = 20;
+pub const DEFAULT_KILLER_MINS: u64 = 30;
+#[allow(dead_code)]
+pub const STANDARD_UNLOCK_SECS: u64 = DEFAULT_STANDARD_MINS * 60;
+#[allow(dead_code)]
+pub const STRETCH_UNLOCK_SECS: u64 = DEFAULT_STRETCH_MINS * 60;
+#[allow(dead_code)]
+pub const KILLER_UNLOCK_SECS: u64 = DEFAULT_KILLER_MINS * 60;
 pub const MAX_BANKED_SECONDS: u64 = 4 * 60 * 60; // 4 hour cap (14,400s)
 
 const MAX_SINGLE_TICK_DRAIN_SECS: u64 = 15;
@@ -40,6 +46,34 @@ fn default_stretch() -> PuzzleChallenge {
     generate_classic_for_tier(DifficultyTier::Tier2Focused)
 }
 
+fn default_standard_mins() -> u64 {
+    DEFAULT_STANDARD_MINS
+}
+
+fn default_stretch_mins() -> u64 {
+    DEFAULT_STRETCH_MINS
+}
+
+fn default_killer_mins() -> u64 {
+    DEFAULT_KILLER_MINS
+}
+
+pub fn validate_allowances(standard: u64, stretch: u64, killer: u64) -> Result<(u64, u64, u64), String> {
+    if !(1..=60).contains(&standard) {
+        return Err("Standard allowance must be between 1 and 60 minutes.".to_string());
+    }
+    if !(5..=120).contains(&stretch) {
+        return Err("Stretch allowance must be between 5 and 120 minutes.".to_string());
+    }
+    if !(10..=180).contains(&killer) {
+        return Err("Killer allowance must be between 10 and 180 minutes.".to_string());
+    }
+    if standard > stretch || stretch > killer {
+        return Err("Harder puzzles must award at least as much time as easier ones (Standard ≤ Stretch ≤ Killer).".to_string());
+    }
+    Ok((standard, stretch, killer))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PuzzleDraft {
     pub values: Vec<u8>,
@@ -52,6 +86,14 @@ pub struct PersistedState {
     pub unlocked_until: u64,
     #[serde(default)]
     pub banked_seconds: u64,
+    #[serde(default)]
+    pub setup_completed: bool,
+    #[serde(default = "default_standard_mins")]
+    pub reward_standard_mins: u64,
+    #[serde(default = "default_stretch_mins")]
+    pub reward_stretch_mins: u64,
+    #[serde(default = "default_killer_mins")]
+    pub reward_killer_mins: u64,
     #[serde(default = "default_sites")]
     pub blocked_sites: Vec<String>,
     #[serde(default = "default_skill_tier")]
@@ -164,6 +206,10 @@ pub struct PublicStateResponse {
     pub puzzles_solved: u64,
     pub unlock_sessions: u64,
     pub blocked_sites: Vec<String>,
+    pub setup_completed: bool,
+    pub reward_standard_mins: u64,
+    pub reward_stretch_mins: u64,
+    pub reward_killer_mins: u64,
     pub access_classic: PublicChallenge,
     pub access_stretch: PublicChallenge,
     pub access_killer: PublicChallenge,
@@ -174,6 +220,7 @@ pub struct PublicStateResponse {
 pub enum SolveOutcome {
     UnlockedAccess(u64, bool), // (minutes, ranked_up)
     RemovedSite(String),
+    UpdatedAllowances(u64, u64, u64),
     DisabledUtility,
 }
 
@@ -228,6 +275,23 @@ impl AppState {
             data.unlocked_until = 0;
         }
         data.banked_seconds = data.banked_seconds.min(MAX_BANKED_SECONDS);
+        // Existing users upgrading from < v0.9.0 shouldn't be interrupted by first-launch setup.
+        if !data.setup_completed
+            && (data.puzzles_solved > 0 || data.unlock_sessions > 0 || data.banked_seconds > 0)
+        {
+            data.setup_completed = true;
+        }
+        if validate_allowances(
+            data.reward_standard_mins,
+            data.reward_stretch_mins,
+            data.reward_killer_mins,
+        )
+        .is_err()
+        {
+            data.reward_standard_mins = DEFAULT_STANDARD_MINS;
+            data.reward_stretch_mins = DEFAULT_STRETCH_MINS;
+            data.reward_killer_mins = DEFAULT_KILLER_MINS;
+        }
     }
 
     pub fn load_or_init(is_service: bool) -> Self {
@@ -271,6 +335,10 @@ impl AppState {
         PersistedState {
             unlocked_until: 0,
             banked_seconds: 0,
+            setup_completed: false,
+            reward_standard_mins: DEFAULT_STANDARD_MINS,
+            reward_stretch_mins: DEFAULT_STRETCH_MINS,
+            reward_killer_mins: DEFAULT_KILLER_MINS,
             blocked_sites: default_sites(),
             skill_tier: tier.as_u8(),
             tier_solves: 0,
@@ -599,11 +667,51 @@ impl AppState {
         }
     }
 
+    pub fn complete_setup(
+        &mut self,
+        standard: u64,
+        stretch: u64,
+        killer: u64,
+    ) -> Result<(u64, u64, u64), String> {
+        if self.data.setup_completed {
+            return Err("Initial setup is already complete.".to_string());
+        }
+        let (s, st, k) = validate_allowances(standard, stretch, killer)?;
+        self.data.reward_standard_mins = s;
+        self.data.reward_stretch_mins = st;
+        self.data.reward_killer_mins = k;
+        self.data.setup_completed = true;
+        self.save();
+        Ok((s, st, k))
+    }
+
+    pub fn tighten_allowances(
+        &mut self,
+        standard: u64,
+        stretch: u64,
+        killer: u64,
+    ) -> Result<(u64, u64, u64), String> {
+        let (s, st, k) = validate_allowances(standard, stretch, killer)?;
+        if s > self.data.reward_standard_mins
+            || st > self.data.reward_stretch_mins
+            || k > self.data.reward_killer_mins
+        {
+            return Err("Raising allowances requires solving a Diabolical Sudoku.".to_string());
+        }
+        self.data.reward_standard_mins = s;
+        self.data.reward_stretch_mins = st;
+        self.data.reward_killer_mins = k;
+        self.data.setup_completed = true;
+        self.save();
+        Ok((s, st, k))
+    }
+
     pub fn submit_solution(
         &mut self,
         target: &str,
         grid: &[u8],
         remove_domain: Option<&str>,
+        allowances: Option<(u64, u64, u64)>,
     ) -> Result<SolveOutcome, String> {
         match target {
             "access_classic" => {
@@ -616,8 +724,9 @@ impl AppState {
                         self.data.access_stretch = generate_classic_for_tier(tier.next());
                         self.data.disable_challenge = generate_classic_for_tier(tier.next());
                     }
-                    self.earn_time(STANDARD_UNLOCK_SECS);
-                    Ok(SolveOutcome::UnlockedAccess(10, ranked_up))
+                    let mins = self.data.reward_standard_mins;
+                    self.earn_time(mins * 60);
+                    Ok(SolveOutcome::UnlockedAccess(mins, ranked_up))
                 } else {
                     Err("Solution is invalid. Check every row, column, and 3×3 box.".to_string())
                 }
@@ -632,8 +741,9 @@ impl AppState {
                         self.data.access_classic = generate_classic_for_tier(tier);
                         self.data.disable_challenge = generate_classic_for_tier(tier.next());
                     }
-                    self.earn_time(STRETCH_UNLOCK_SECS);
-                    Ok(SolveOutcome::UnlockedAccess(20, ranked_up))
+                    let mins = self.data.reward_stretch_mins;
+                    self.earn_time(mins * 60);
+                    Ok(SolveOutcome::UnlockedAccess(mins, ranked_up))
                 } else {
                     Err("Solution is invalid. Check every row, column, and 3×3 box.".to_string())
                 }
@@ -643,8 +753,9 @@ impl AppState {
                     self.data.puzzles_solved += 1;
                     let ranked_up = self.maybe_rank_up(true);
                     self.data.access_killer = generate_killer_sudoku();
-                    self.earn_time(KILLER_UNLOCK_SECS);
-                    Ok(SolveOutcome::UnlockedAccess(30, ranked_up))
+                    let mins = self.data.reward_killer_mins;
+                    self.earn_time(mins * 60);
+                    Ok(SolveOutcome::UnlockedAccess(mins, ranked_up))
                 } else {
                     Err("Solution violates Sudoku or cage sum rules.".to_string())
                 }
@@ -667,6 +778,25 @@ impl AppState {
                     Ok(SolveOutcome::RemovedSite(normalized))
                 } else {
                     Err("Solution is invalid. Site remains locked.".to_string())
+                }
+            }
+            "update_allowances" => {
+                let Some((raw_s, raw_st, raw_k)) = allowances else {
+                    return Err("No allowances provided.".to_string());
+                };
+                let (s, st, k) = validate_allowances(raw_s, raw_st, raw_k)?;
+                if self.data.disable_challenge.verify_solution(grid) {
+                    self.data.reward_standard_mins = s;
+                    self.data.reward_stretch_mins = st;
+                    self.data.reward_killer_mins = k;
+                    self.data.setup_completed = true;
+                    self.data.puzzles_solved += 1;
+                    let tier = self.current_tier();
+                    self.data.disable_challenge = generate_classic_for_tier(tier.next());
+                    self.save();
+                    Ok(SolveOutcome::UpdatedAllowances(s, st, k))
+                } else {
+                    Err("Solution is invalid. Allowances unchanged.".to_string())
                 }
             }
             "disable" => {
@@ -717,6 +847,10 @@ impl AppState {
             puzzles_solved: self.data.puzzles_solved,
             unlock_sessions: self.data.unlock_sessions,
             blocked_sites: self.data.blocked_sites.clone(),
+            setup_completed: self.data.setup_completed,
+            reward_standard_mins: self.data.reward_standard_mins,
+            reward_stretch_mins: self.data.reward_stretch_mins,
+            reward_killer_mins: self.data.reward_killer_mins,
             access_classic: self.data.access_classic.to_public(),
             access_stretch: self.data.access_stretch.to_public(),
             access_killer: self.data.access_killer.to_public(),
@@ -766,7 +900,7 @@ mod tests {
 
         // 1. Solve Standard (Tier I) -> earns & unlocks 10 minutes
         let classic_sol = st.data.access_classic.solution.clone();
-        let res = st.submit_solution("access_classic", &classic_sol, None);
+        let res = st.submit_solution("access_classic", &classic_sol, None, None);
         assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(10, false))));
         assert!(st.is_session_active());
         assert!(!st.locked_flag.load(Ordering::Acquire));
@@ -780,7 +914,7 @@ mod tests {
         assert!(banked_after_pause >= STANDARD_UNLOCK_SECS - 2);
 
         let stretch_sol = st.data.access_stretch.solution.clone();
-        let res = st.submit_solution("access_stretch", &stretch_sol, None);
+        let res = st.submit_solution("access_stretch", &stretch_sol, None, None);
         assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(20, true))));
         assert_eq!(st.data.skill_tier, 2);
         assert!(st.remaining_seconds() >= banked_after_pause + STRETCH_UNLOCK_SECS - 2);
@@ -788,21 +922,61 @@ mod tests {
         // 3. Pause & Bank + Solve Killer -> stacks +30 minutes
         let banked_after_stretch = st.pause_and_bank();
         let killer_sol = st.data.access_killer.solution.clone();
-        let res = st.submit_solution("access_killer", &killer_sol, None);
+        let res = st.submit_solution("access_killer", &killer_sol, None, None);
         assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(30, true))));
         assert!(st.remaining_seconds() >= banked_after_stretch + KILLER_UNLOCK_SECS - 2);
 
         // 4. Add & Remove site
         assert_eq!(st.add_site("reddit.com"), Ok("reddit.com".to_string()));
         let disable_sol = st.data.disable_challenge.solution.clone();
-        let res = st.submit_solution("remove_site", &disable_sol, Some("reddit.com"));
+        let res = st.submit_solution("remove_site", &disable_sol, Some("reddit.com"), None);
         assert!(matches!(res, Ok(SolveOutcome::RemovedSite(ref d)) if d == "reddit.com"));
 
         // 5. Disable
         let final_sol = st.data.disable_challenge.solution.clone();
-        let res = st.submit_solution("disable", &final_sol, None);
+        let res = st.submit_solution("disable", &final_sol, None, None);
         assert!(matches!(res, Ok(SolveOutcome::DisabledUtility)));
         assert!(st.locked_flag.load(Ordering::Acquire));
+
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn test_first_launch_setup_and_ratchet_allowances() {
+        let (mut st, tmp) = make_test_state("allowances");
+        assert!(!st.data.setup_completed);
+        assert_eq!(st.data.reward_standard_mins, 10);
+        assert_eq!(st.data.reward_stretch_mins, 20);
+        assert_eq!(st.data.reward_killer_mins, 30);
+
+        // Invalid ordering rejected
+        assert!(st.complete_setup(30, 20, 10).is_err());
+
+        // First-launch setup locks in custom allowances (5 / 15 / 60)
+        assert_eq!(st.complete_setup(5, 15, 60), Ok((5, 15, 60)));
+        assert!(st.data.setup_completed);
+        assert!(st.complete_setup(10, 20, 30).is_err()); // Cannot re-run setup
+
+        // Solving classic awards the custom 5 minutes
+        let sol = st.data.access_classic.solution.clone();
+        let res = st.submit_solution("access_classic", &sol, None, None);
+        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(5, false))));
+        assert!(st.remaining_seconds() <= 5 * 60 && st.remaining_seconds() >= 5 * 60 - 2);
+        let _ = st.pause_and_bank();
+
+        // Tightening (5 / 10 / 45) is instant
+        assert_eq!(st.tighten_allowances(5, 10, 45), Ok((5, 10, 45)));
+
+        // Loosening (15 / 30 / 90) is rejected without solving Diabolical Sudoku
+        assert!(st.tighten_allowances(15, 30, 90).is_err());
+
+        // Solving Diabolical Sudoku unlocks raising allowances
+        let gate_sol = st.data.disable_challenge.solution.clone();
+        let res = st.submit_solution("update_allowances", &gate_sol, None, Some((15, 30, 90)));
+        assert!(matches!(res, Ok(SolveOutcome::UpdatedAllowances(15, 30, 90))));
+        assert_eq!(st.data.reward_standard_mins, 15);
+        assert_eq!(st.data.reward_stretch_mins, 30);
+        assert_eq!(st.data.reward_killer_mins, 90);
 
         let _ = fs::remove_file(tmp);
     }

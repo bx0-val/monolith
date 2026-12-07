@@ -622,13 +622,97 @@
   }
 
   /* Sites View */
-  .sites-view {
+  .sites-view,
+  .setup-view {
     display: none;
     flex-direction: column;
     gap: 20px;
     background: var(--board);
     border: 1px solid var(--line);
     padding: 24px;
+  }
+
+  .setup-title {
+    font-family: var(--serif);
+    font-size: 20px;
+    font-weight: 500;
+    color: var(--ink);
+    margin: 0;
+  }
+
+  .setup-desc {
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.5;
+    margin: 0;
+  }
+
+  .allowances-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+  }
+
+  .allowance-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .allowance-label {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .allowance-input-wrap {
+    display: flex;
+    align-items: center;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    padding: 0 8px;
+  }
+
+  .allowance-input-wrap:focus-within {
+    border-color: var(--ink);
+  }
+
+  .allowance-input {
+    width: 100%;
+    background: transparent;
+    border: none;
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+    padding: 8px 0;
+    outline: none;
+  }
+
+  .allowance-unit {
+    font-size: 11.5px;
+    color: var(--faint);
+    padding-left: 4px;
+  }
+
+  .allowances-section {
+    border-top: 1px solid var(--line);
+    padding-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .allowances-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .allowances-heading {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
   }
 
   .add-form {
@@ -788,6 +872,39 @@
     </div>
   </div>
 
+  <!-- First-Launch Setup View -->
+  <div class="setup-view" id="setupView">
+    <h2 class="setup-title">Set your allowances</h2>
+    <p class="setup-desc">Choose how many banked minutes each solved puzzle earns. Unused time banks automatically when you close the tab.</p>
+    <div class="allowances-grid">
+      <label class="allowance-field">
+        <span class="allowance-label">Classic (1–60)</span>
+        <span class="allowance-input-wrap">
+          <input id="setupStd" class="allowance-input" type="number" min="1" max="60" value="10" />
+          <span class="allowance-unit">min</span>
+        </span>
+      </label>
+      <label class="allowance-field">
+        <span class="allowance-label">Stretch (5–120)</span>
+        <span class="allowance-input-wrap">
+          <input id="setupStr" class="allowance-input" type="number" min="5" max="120" value="20" />
+          <span class="allowance-unit">min</span>
+        </span>
+      </label>
+      <label class="allowance-field">
+        <span class="allowance-label">Killer (10–180)</span>
+        <span class="allowance-input-wrap">
+          <input id="setupKil" class="allowance-input" type="number" min="10" max="180" value="30" />
+          <span class="allowance-unit">min</span>
+        </span>
+      </label>
+    </div>
+    <p class="sites-note">Lowering these later is instant. Raising them requires solving a Diabolical Sudoku.</p>
+    <div style="display:flex; justify-content:flex-end;">
+      <button type="button" class="primary-btn" onclick="confirmInitialSetup()">Confirm &amp; lock in</button>
+    </div>
+  </div>
+
   <!-- Sites Management View (Zero-friction Add, Ratchet Remove) -->
   <div class="sites-view" id="sitesView">
     <form class="add-form" onsubmit="addSiteSubmit(event)">
@@ -808,6 +925,37 @@
     <div class="site-list" id="siteList"></div>
 
     <p class="sites-note">Adding a site locks it immediately. Removing a site requires solving a Diabolical Sudoku.</p>
+
+    <div class="allowances-section">
+      <div class="allowances-head">
+        <span class="allowances-heading">Time allowances per solve</span>
+        <button type="button" class="secondary-btn" onclick="saveAllowances()">Save</button>
+      </div>
+      <div class="allowances-grid">
+        <label class="allowance-field">
+          <span class="allowance-label">Classic</span>
+          <span class="allowance-input-wrap">
+            <input id="allowStd" class="allowance-input" type="number" min="1" max="60" value="10" />
+            <span class="allowance-unit">min</span>
+          </span>
+        </label>
+        <label class="allowance-field">
+          <span class="allowance-label">Stretch</span>
+          <span class="allowance-input-wrap">
+            <input id="allowStr" class="allowance-input" type="number" min="5" max="120" value="20" />
+            <span class="allowance-unit">min</span>
+          </span>
+        </label>
+        <label class="allowance-field">
+          <span class="allowance-label">Killer</span>
+          <span class="allowance-input-wrap">
+            <input id="allowKil" class="allowance-input" type="number" min="10" max="180" value="30" />
+            <span class="allowance-unit">min</span>
+          </span>
+        </label>
+      </div>
+      <p class="sites-note">Lowering is instant. Raising requires solving a Diabolical Sudoku.</p>
+    </div>
   </div>
 
   <div class="feedback" id="feedback"></div>
@@ -815,8 +963,10 @@
 
 <script>
   let appState = null;
-  let currentView = 'access_classic'; // 'access_classic' | 'access_killer' | 'sites' | 'disable' | 'remove_site'
+  let currentView = 'access_classic'; // 'access_classic' | 'access_killer' | 'sites' | 'setup' | 'disable' | 'remove_site' | 'update_allowances'
   let pendingRemoveDomain = null;
+  let pendingAllowances = null;
+  let allowancesSynced = false;
   let selectedIdx = 40;
   let notesMode = false;
   let activeHint = null;
@@ -875,7 +1025,7 @@
 
   function activeChallenge() {
     if (!appState) return null;
-    if (currentView === 'disable' || currentView === 'remove_site') return appState.disable_challenge;
+    if (currentView === 'disable' || currentView === 'remove_site' || currentView === 'update_allowances') return appState.disable_challenge;
     if (currentView === 'access_stretch') return appState.access_stretch;
     if (currentView === 'access_killer') return appState.access_killer;
     return appState.access_classic;
@@ -951,20 +1101,112 @@
     document.getElementById('navClassic').classList.toggle('active', view === 'access_classic');
     document.getElementById('navStretch').classList.toggle('active', view === 'access_stretch');
     document.getElementById('navKiller').classList.toggle('active', view === 'access_killer');
-    document.getElementById('navSites').classList.toggle('active', view === 'sites' || view === 'remove_site');
+    document.getElementById('navSites').classList.toggle('active', view === 'sites' || view === 'remove_site' || view === 'update_allowances');
     document.getElementById('navDisable').classList.toggle('active', view === 'disable');
 
     const isSites = view === 'sites';
-    document.getElementById('puzzleView').style.display = isSites ? 'none' : 'flex';
+    const isSetup = view === 'setup';
+    document.getElementById('puzzleView').style.display = (isSites || isSetup) ? 'none' : 'flex';
     document.getElementById('sitesView').style.display = isSites ? 'flex' : 'none';
+    document.getElementById('setupView').style.display = isSetup ? 'flex' : 'none';
 
     updateSubmitLabel();
 
     setFeedback('', '');
     if (isSites) {
       renderSites();
+      syncAllowanceInputs(false);
+    } else if (isSetup) {
+      syncAllowanceInputs(true);
     } else {
       renderBoard();
+    }
+  }
+
+  function syncAllowanceInputs(force) {
+    if (!appState) return;
+    if (!force && allowancesSynced) return;
+    const std = appState.reward_standard_mins || 10;
+    const str = appState.reward_stretch_mins || 20;
+    const kil = appState.reward_killer_mins || 30;
+    const pairs = [
+      ['setupStd', std], ['setupStr', str], ['setupKil', kil],
+      ['allowStd', std], ['allowStr', str], ['allowKil', kil],
+    ];
+    for (const [id, val] of pairs) {
+      const el = document.getElementById(id);
+      if (el) el.value = val;
+    }
+    allowancesSynced = true;
+  }
+
+  async function confirmInitialSetup() {
+    const standard = parseInt(document.getElementById('setupStd').value, 10) || 0;
+    const stretch = parseInt(document.getElementById('setupStr').value, 10) || 0;
+    const killer = parseInt(document.getElementById('setupKil').value, 10) || 0;
+    try {
+      const res = await fetch('/api/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ standard, stretch, killer })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        allowancesSynced = false;
+        await fetchState();
+        switchView('sites');
+        setFeedback(data.message, 'ok');
+      } else {
+        setFeedback(data.message, 'err');
+      }
+    } catch {
+      setFeedback('Could not reach Monolith service.', 'err');
+    }
+  }
+
+  async function saveAllowances() {
+    if (!appState) return;
+    const standard = parseInt(document.getElementById('allowStd').value, 10) || 0;
+    const stretch = parseInt(document.getElementById('allowStr').value, 10) || 0;
+    const killer = parseInt(document.getElementById('allowKil').value, 10) || 0;
+
+    const curStd = appState.reward_standard_mins || 10;
+    const curStr = appState.reward_stretch_mins || 20;
+    const curKil = appState.reward_killer_mins || 30;
+
+    if (standard === curStd && stretch === curStr && killer === curKil) {
+      setFeedback('Allowances unchanged.', '');
+      return;
+    }
+
+    if (standard > curStd || stretch > curStr || killer > curKil) {
+      if (standard < 1 || standard > 60 || stretch < 5 || stretch > 120 || killer < 10 || killer > 180 || standard > stretch || stretch > killer) {
+        setFeedback('Use valid ranges (1–60 / 5–120 / 10–180) with Classic ≤ Stretch ≤ Killer.', 'err');
+        return;
+      }
+      pendingAllowances = [standard, stretch, killer];
+      switchView('update_allowances');
+      setFeedback(`Solve to raise allowances to ${standard}m / ${stretch}m / ${killer}m.`, '');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/allowances', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ standard, stretch, killer })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        allowancesSynced = false;
+        await fetchState();
+        syncAllowanceInputs(true);
+        setFeedback(data.message, 'ok');
+      } else {
+        setFeedback(data.message, 'err');
+      }
+    } catch {
+      setFeedback('Could not reach Monolith service.', 'err');
     }
   }
 
@@ -1403,6 +1645,7 @@
     try {
       const payload = { target: currentView, grid: b.values };
       if (currentView === 'remove_site') payload.domain = pendingRemoveDomain;
+      if (currentView === 'update_allowances') payload.allowances = pendingAllowances;
 
       const res = await fetch('/api/solve', {
         method: 'POST',
@@ -1423,7 +1666,9 @@
             }
             setTimeout(() => window.location.reload(), 1400);
           }
-        } else if (currentView === 'remove_site') {
+        } else if (currentView === 'remove_site' || currentView === 'update_allowances') {
+          pendingAllowances = null;
+          allowancesSynced = false;
           setFeedback(data.message, 'ok');
           await fetchState();
           switchView('sites');
@@ -1451,20 +1696,26 @@
     const btn = document.getElementById('submitBtn');
     if (!btn) return;
     const hasBank = (appState?.banked_seconds || 0) > 0;
+    const stdM = appState?.reward_standard_mins || 10;
+    const strM = appState?.reward_stretch_mins || 20;
+    const kilM = appState?.reward_killer_mins || 30;
     if (currentView === 'disable') {
       btn.textContent = 'Disable Monolith';
       btn.classList.add('danger');
     } else if (currentView === 'remove_site' && pendingRemoveDomain) {
       btn.textContent = `Remove ${pendingRemoveDomain}`;
       btn.classList.add('danger');
+    } else if (currentView === 'update_allowances' && pendingAllowances) {
+      btn.textContent = `Raise to ${pendingAllowances[0]}/${pendingAllowances[1]}/${pendingAllowances[2]}m`;
+      btn.classList.add('danger');
     } else if (currentView === 'access_killer') {
-      btn.textContent = hasBank ? 'Add 30 min' : 'Unlock for 30 min';
+      btn.textContent = hasBank ? `Add ${kilM} min` : `Unlock for ${kilM} min`;
       btn.classList.remove('danger');
     } else if (currentView === 'access_stretch') {
-      btn.textContent = hasBank ? 'Add 20 min' : 'Unlock for 20 min';
+      btn.textContent = hasBank ? `Add ${strM} min` : `Unlock for ${strM} min`;
       btn.classList.remove('danger');
     } else {
-      btn.textContent = hasBank ? 'Add 10 min' : 'Unlock for 10 min';
+      btn.textContent = hasBank ? `Add ${stdM} min` : `Unlock for ${stdM} min`;
       btn.classList.remove('danger');
     }
   }
@@ -1623,7 +1874,9 @@
 
       if (!initializedView) {
         initializedView = true;
-        if (!isInterceptedSite && !appState.no_ca) {
+        if (!isInterceptedSite && appState.setup_completed === false) {
+          switchView('setup');
+        } else if (!isInterceptedSite && !appState.no_ca) {
           switchView('sites');
         } else {
           switchView('access_classic');
@@ -1633,6 +1886,9 @@
 
       if (currentView === 'sites') {
         renderSites();
+        syncAllowanceInputs(false);
+      } else if (currentView === 'setup') {
+        syncAllowanceInputs(false);
       } else if (prevId !== activeChallenge()?.id) {
         activeHint = null;
         renderHintCard();
@@ -1645,7 +1901,7 @@
     // Ignore puzzle hotkeys when typing in an input field
     const activeEl = document.activeElement;
     if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)) return;
-    if (currentView === 'sites') return;
+    if (currentView === 'sites' || currentView === 'setup') return;
 
     if (e.key === 'Escape' && activeHint) {
       e.preventDefault();
