@@ -26,6 +26,13 @@
     --btn-bg: #0D0D0C;
     --btn-ink: #FCFBF8;
     --btn-hover: #2B2926;
+    --hint-context: #F4EAD3;
+    --hint-target-bg: #EDD6A3;
+    --hint-target-ring: #9E6A14;
+    --hint-conflict-bg: #FADCD9;
+    --hint-cage-line: #9E6A14;
+    --hint-cage-sum: #7A4F0A;
+    --hint-chip-bg: #F6F3EC;
     --serif: "Iowan Old Style", "Palatino Linotype", "Georgia", serif;
     --sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
     --num: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
@@ -50,6 +57,13 @@
     --btn-bg: #F5F2EA;
     --btn-ink: #111110;
     --btn-hover: #DDD8CC;
+    --hint-context: #272219;
+    --hint-target-bg: #3A2F1B;
+    --hint-target-ring: #E3AE4F;
+    --hint-conflict-bg: #351F1E;
+    --hint-cage-line: #E3AE4F;
+    --hint-cage-sum: #F0C46B;
+    --hint-chip-bg: #1F1F1C;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -260,10 +274,31 @@
     box-shadow: inset 0 0 0 2px var(--ink);
     z-index: 3;
   }
-  .cell.hint-focus {
-    background: rgba(212, 163, 89, 0.28);
-    box-shadow: inset 0 0 0 2px #B8862B;
-    z-index: 2;
+  .cell.hint-context {
+    background: var(--hint-context);
+  }
+  .cell.hint-context.selected {
+    background: var(--hint-context);
+    box-shadow: inset 0 0 0 2px var(--ink);
+    z-index: 3;
+  }
+  .cell.hint-target {
+    background: var(--hint-target-bg);
+    box-shadow: inset 0 0 0 2px var(--hint-target-ring);
+    z-index: 4;
+  }
+  .cell.hint-target.selected {
+    box-shadow: inset 0 0 0 2px var(--hint-target-ring), inset 0 0 0 3.5px var(--ink);
+    z-index: 5;
+  }
+  .cell.hint-target.hint-conflict {
+    background: var(--hint-conflict-bg);
+    box-shadow: inset 0 0 0 2px var(--danger);
+    z-index: 4;
+  }
+  .cell.hint-target.hint-conflict.selected {
+    box-shadow: inset 0 0 0 2px var(--danger), inset 0 0 0 3.5px var(--ink);
+    z-index: 5;
   }
   .cell.conflict { background: var(--danger-bg); }
   .cell.given .val { color: var(--ink); font-weight: 500; }
@@ -323,6 +358,165 @@
   .cell.peer .cage-sum { background: var(--peer); }
   .cell.same-val .cage-sum { background: var(--same); }
   .cell.selected .cage-sum { background: var(--selected); }
+  .cell.conflict .cage-sum { background: var(--hint-conflict-bg); }
+  .cell.hint-context .cage-sum { background: var(--hint-context); }
+  .cell.hint-target .cage-sum { background: var(--hint-target-bg); }
+  .cell.hint-target.hint-conflict .cage-sum { background: var(--hint-conflict-bg); }
+
+  .cell.hint-cage .cage-box.top    { border-top: 1.5px solid var(--hint-cage-line); }
+  .cell.hint-cage .cage-box.bottom { border-bottom: 1.5px solid var(--hint-cage-line); }
+  .cell.hint-cage .cage-box.left   { border-left: 1.5px solid var(--hint-cage-line); }
+  .cell.hint-cage .cage-box.right  { border-right: 1.5px solid var(--hint-cage-line); }
+  .cell.hint-cage.hint-conflict .cage-box.top    { border-top-color: var(--danger); }
+  .cell.hint-cage.hint-conflict .cage-box.bottom { border-bottom-color: var(--danger); }
+  .cell.hint-cage.hint-conflict .cage-box.left   { border-left-color: var(--danger); }
+  .cell.hint-cage.hint-conflict .cage-box.right  { border-right-color: var(--danger); }
+  .cell.hint-cage .cage-sum {
+    color: var(--hint-cage-sum);
+    font-weight: 700;
+  }
+  .cell.hint-cage.hint-conflict .cage-sum {
+    color: var(--danger);
+  }
+
+  /* Hint Coach Card */
+  .hint-card {
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    background: var(--board);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--hint-target-ring);
+  }
+
+  .hint-card.is-conflict {
+    border-left-color: var(--danger);
+  }
+
+  .hint-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .hint-technique {
+    font-family: var(--serif);
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--ink);
+    letter-spacing: -0.005em;
+  }
+
+  .hint-card.is-conflict .hint-technique {
+    color: var(--danger);
+  }
+
+  .hint-close {
+    background: none;
+    border: none;
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1;
+    padding: 2px 4px;
+    cursor: pointer;
+    transition: color 0.12s ease;
+  }
+
+  .hint-close:hover {
+    color: var(--ink);
+  }
+
+  .hint-nudge {
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--ink);
+  }
+
+  .hint-detail {
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+
+  .hint-walkthrough {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--muted);
+  }
+
+  .hint-combos {
+    display: none;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .hint-combos-label {
+    font-size: 11px;
+    color: var(--faint);
+    letter-spacing: 0.01em;
+  }
+
+  .hint-combo-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .combo-chip {
+    background: var(--hint-chip-bg);
+    border: 1px solid var(--line);
+    color: var(--ink);
+    font-family: var(--num);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    padding: 2px 8px;
+    line-height: 1.35;
+  }
+
+  .hint-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 2px;
+  }
+
+  .hint-expand-btn {
+    background: none;
+    border: 1px solid var(--line-strong);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 10px;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+
+  .hint-expand-btn:hover {
+    background: var(--btn-bg);
+    color: var(--btn-ink);
+  }
+
+  .hint-dismiss-link {
+    background: none;
+    border: none;
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: 12px;
+    padding: 4px 2px;
+    cursor: pointer;
+    transition: color 0.12s ease;
+  }
+
+  .hint-dismiss-link:hover {
+    color: var(--ink);
+  }
 
   /* Number Strip */
   .numbar {
@@ -367,12 +561,15 @@
   }
 
   .tool-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     background: none;
     border: 1px solid transparent;
     color: var(--muted);
     font-family: var(--sans);
     font-size: 13px;
-    padding: 7px 10px;
+    padding: 7px 8px;
     cursor: pointer;
     transition: color 0.12s ease, border-color 0.12s ease;
   }
@@ -384,6 +581,24 @@
     border-color: var(--ink);
     background: var(--board);
     font-weight: 500;
+  }
+
+  .kbd {
+    font-family: var(--sans);
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 1;
+    padding: 2px 4px;
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    color: var(--faint);
+    letter-spacing: 0.01em;
+  }
+
+  .tool-btn:hover .kbd,
+  .tool-btn.active .kbd {
+    color: var(--muted);
+    border-color: var(--muted);
   }
 
   .primary-btn {
@@ -540,15 +755,34 @@
       <div class="grid" id="grid"></div>
     </div>
 
+    <section class="hint-card" id="hintCard" aria-live="polite">
+      <div class="hint-head">
+        <div class="hint-technique" id="hintTechnique"></div>
+        <button type="button" class="hint-close" onclick="dismissHint()" aria-label="Dismiss hint" title="Dismiss (Esc)">&times;</button>
+      </div>
+      <div class="hint-nudge" id="hintNudge"></div>
+      <div class="hint-detail" id="hintDetail">
+        <div class="hint-walkthrough" id="hintWalkthrough"></div>
+        <div class="hint-combos" id="hintCombos">
+          <div class="hint-combos-label">Valid combinations</div>
+          <div class="hint-combo-list" id="hintComboList"></div>
+        </div>
+      </div>
+      <div class="hint-footer" id="hintFooter">
+        <button type="button" class="hint-expand-btn" id="hintExpandBtn" onclick="expandHint()">Show the math <kbd class="kbd">H</kbd></button>
+        <button type="button" class="hint-dismiss-link" onclick="dismissHint()">Dismiss <kbd class="kbd">Esc</kbd></button>
+      </div>
+    </section>
+
     <div class="numbar" id="numbar"></div>
 
     <div class="actions">
       <div class="tools">
-        <button class="tool-btn" id="notesBtn" onclick="toggleNotes()">Notes</button>
-        <button class="tool-btn" onclick="undo()">Undo</button>
-        <button class="tool-btn" onclick="eraseSelected()">Erase</button>
+        <button class="tool-btn" id="notesBtn" onclick="toggleNotes()" title="Toggle pencil notes (N)">Notes <kbd class="kbd">N</kbd></button>
+        <button class="tool-btn" onclick="undo()" title="Undo (Ctrl+Z)">Undo <kbd class="kbd">^Z</kbd></button>
+        <button class="tool-btn" onclick="eraseSelected()" title="Erase cell (Backspace / Delete)">Erase <kbd class="kbd">⌫</kbd></button>
         <button class="tool-btn" onclick="clearUserEntries()">Clear</button>
-        <button class="tool-btn" onclick="requestHint()">Hint</button>
+        <button class="tool-btn" id="hintBtn" onclick="requestHint()" title="Technique hint (H)">Hint <kbd class="kbd">H</kbd></button>
       </div>
       <button class="primary-btn" id="submitBtn" onclick="submitSolution()">Unlock for 10 min</button>
     </div>
@@ -585,7 +819,7 @@
   let pendingRemoveDomain = null;
   let selectedIdx = 40;
   let notesMode = false;
-  let hintFocusCells = [];
+  let activeHint = null;
   const boards = {};
 
   const SUGGESTED_SITES = [
@@ -711,7 +945,8 @@
   function switchView(view, removeDomain = null) {
     currentView = view;
     pendingRemoveDomain = removeDomain;
-    hintFocusCells = [];
+    activeHint = null;
+    renderHintCard();
 
     document.getElementById('navClassic').classList.toggle('active', view === 'access_classic');
     document.getElementById('navStretch').classList.toggle('active', view === 'access_stretch');
@@ -821,7 +1056,6 @@
     const ch = activeChallenge();
     if (!ch || selectedIdx < 0 || selectedIdx >= 81) return;
     if (ch.puzzle[selectedIdx] !== 0) return;
-    hintFocusCells = [];
 
     const b = getBoardState(ch);
     pushHistory(b);
@@ -830,6 +1064,10 @@
       if (b.values[selectedIdx] !== 0) b.values[selectedIdx] = 0;
       b.notes[selectedIdx] ^= (1 << d);
     } else {
+      if (activeHint && activeHint.target_cells.includes(selectedIdx)) {
+        activeHint = null;
+        renderHintCard();
+      }
       if (b.values[selectedIdx] === d) {
         b.values[selectedIdx] = 0;
       } else {
@@ -859,6 +1097,10 @@
     pushHistory(b);
     b.values[selectedIdx] = 0;
     b.notes[selectedIdx] = 0;
+    if (activeHint && activeHint.is_conflict && activeHint.target_cells.includes(selectedIdx)) {
+      activeHint = null;
+      renderHintCard();
+    }
     persistBoard(ch);
     renderBoard();
   }
@@ -870,6 +1112,8 @@
     pushHistory(b);
     b.values = ch.puzzle.slice();
     b.notes = new Array(81).fill(0);
+    activeHint = null;
+    renderHintCard();
     persistBoard(ch);
     renderBoard();
   }
@@ -939,6 +1183,11 @@
     const selBox = Math.floor(selR / 3) * 3 + Math.floor(selC / 3);
     const selVal = b.values[selectedIdx];
 
+    const targetSet = new Set(activeHint ? activeHint.target_cells : []);
+    const contextSet = new Set(activeHint ? activeHint.context_cells : []);
+    const focusCageSet = new Set(activeHint ? activeHint.focus_cages : []);
+    const isHintConflict = Boolean(activeHint && activeHint.is_conflict);
+
     let html = '';
     for (let i = 0; i < 81; i++) {
       const r = Math.floor(i / 9);
@@ -947,11 +1196,25 @@
       const isGiven = ch.puzzle[i] !== 0;
       const v = b.values[i];
 
+      const isTarget = targetSet.has(i);
+      const isContext = !isTarget && contextSet.has(i);
+      const isFocusCage = cellCage[i] !== -1 && focusCageSet.has(cellCage[i]);
+
       const classes = ['cell', isGiven ? 'given' : 'user'];
       if (i === selectedIdx) classes.push('selected');
-      else if (hintFocusCells.includes(i)) classes.push('hint-focus');
-      else if (selVal && v === selVal) classes.push('same-val');
-      else if (r === selR || c === selC || box === selBox) classes.push('peer');
+      if (isTarget) {
+        classes.push('hint-target');
+        if (isHintConflict) classes.push('hint-conflict');
+      } else if (isContext) {
+        classes.push('hint-context');
+      } else if (i !== selectedIdx) {
+        if (selVal && v === selVal) classes.push('same-val');
+        else if (r === selR || c === selC || box === selBox) classes.push('peer');
+      }
+      if (isFocusCage) {
+        classes.push('hint-cage');
+        if (isHintConflict) classes.push('hint-conflict');
+      }
       if (conflicts[i]) classes.push('conflict');
 
       let inner = '';
@@ -1004,10 +1267,85 @@
     renderBoard();
   }
 
+  function renderHintCard() {
+    const card = document.getElementById('hintCard');
+    const hintBtn = document.getElementById('hintBtn');
+    if (hintBtn) hintBtn.classList.toggle('active', Boolean(activeHint));
+    if (!card) return;
+
+    if (!activeHint) {
+      card.style.display = 'none';
+      card.classList.remove('is-conflict');
+      return;
+    }
+
+    card.style.display = 'flex';
+    card.classList.toggle('is-conflict', activeHint.is_conflict);
+
+    document.getElementById('hintTechnique').textContent = activeHint.technique;
+    document.getElementById('hintNudge').textContent = activeHint.nudge;
+
+    const detailEl = document.getElementById('hintDetail');
+    const walkEl = document.getElementById('hintWalkthrough');
+    const combosEl = document.getElementById('hintCombos');
+    const comboListEl = document.getElementById('hintComboList');
+    const footerEl = document.getElementById('hintFooter');
+
+    const hasWalkthrough = Boolean(activeHint.walkthrough && activeHint.walkthrough !== activeHint.nudge);
+    const hasCombos = activeHint.candidate_combos.length > 0;
+    const hasDetail = hasWalkthrough || hasCombos;
+
+    if (activeHint.expanded && hasDetail) {
+      detailEl.style.display = 'flex';
+      if (hasWalkthrough) {
+        walkEl.textContent = activeHint.walkthrough;
+        walkEl.style.display = '';
+      } else {
+        walkEl.style.display = 'none';
+      }
+      if (hasCombos) {
+        comboListEl.innerHTML = activeHint.candidate_combos
+          .map(combo => `<span class="combo-chip">${combo.map(Number).join(' + ')}</span>`)
+          .join('');
+        combosEl.style.display = 'flex';
+      } else {
+        combosEl.style.display = 'none';
+      }
+      footerEl.style.display = 'none';
+    } else if (!activeHint.expanded && hasDetail) {
+      detailEl.style.display = 'none';
+      footerEl.style.display = 'flex';
+    } else {
+      detailEl.style.display = 'none';
+      footerEl.style.display = 'none';
+    }
+  }
+
+  function expandHint() {
+    if (!activeHint) return;
+    activeHint.expanded = true;
+    renderHintCard();
+  }
+
+  function dismissHint() {
+    if (!activeHint) return;
+    activeHint = null;
+    renderHintCard();
+    renderBoard();
+  }
+
   async function requestHint() {
     const ch = activeChallenge();
     if (!ch) return;
     const b = getBoardState(ch);
+    const boardHash = b.values.join('');
+
+    // Pressing Hint again while the nudge is shown expands the full math walkthrough
+    if (activeHint && !activeHint.expanded && activeHint.boardHash === boardHash) {
+      expandHint();
+      return;
+    }
+
     try {
       const res = await fetch('/api/hint', {
         method: 'POST',
@@ -1015,10 +1353,36 @@
         body: JSON.stringify({ target: currentView, grid: b.values })
       });
       const data = await res.json();
-      if (data.technique && data.message) {
-        hintFocusCells = Array.isArray(data.focus_cells) ? data.focus_cells : [];
-        if (hintFocusCells.length > 0) selectedIdx = hintFocusCells[0];
-        setFeedback(`${data.technique}: ${data.message}`, 'ok');
+      const nudge = data.nudge || data.message || '';
+      const walkthrough = data.walkthrough || data.message || '';
+      if (data.technique && (nudge || walkthrough)) {
+        const targetCells = Array.isArray(data.target_cells)
+          ? data.target_cells
+          : (Array.isArray(data.focus_cells) ? data.focus_cells : []);
+        const contextCells = Array.isArray(data.context_cells) ? data.context_cells : [];
+        const focusCages = Array.isArray(data.focus_cages) ? data.focus_cages : [];
+        const candidateCombos = Array.isArray(data.candidate_combos)
+          ? data.candidate_combos.filter(c => Array.isArray(c) && c.length > 0)
+          : [];
+        const isConflict = Boolean(data.is_conflict);
+
+        activeHint = {
+          technique: data.technique,
+          nudge: nudge || walkthrough,
+          walkthrough,
+          target_cells: targetCells,
+          context_cells: contextCells,
+          focus_cages: focusCages,
+          candidate_combos: candidateCombos,
+          is_conflict: isConflict,
+          expanded: isConflict,
+          boardHash
+        };
+        if (targetCells.length > 0) {
+          selectedIdx = targetCells[0];
+        }
+        setFeedback('', '');
+        renderHintCard();
         renderBoard();
       }
     } catch {
@@ -1270,16 +1634,29 @@
       if (currentView === 'sites') {
         renderSites();
       } else if (prevId !== activeChallenge()?.id) {
+        activeHint = null;
+        renderHintCard();
         renderBoard();
       }
     } catch {}
   }
 
   document.addEventListener('keydown', (e) => {
-    // Ignore puzzle hotkeys when typing in the domain input
-    if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+    // Ignore puzzle hotkeys when typing in an input field
+    const activeEl = document.activeElement;
+    if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)) return;
     if (currentView === 'sites') return;
 
+    if (e.key === 'Escape' && activeHint) {
+      e.preventDefault();
+      dismissHint();
+      return;
+    }
+    if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      requestHint();
+      return;
+    }
     if (e.ctrlKey && (e.key === 'z' || e.key === 'Z')) {
       e.preventDefault();
       undo();

@@ -42,8 +42,61 @@ impl DifficultyTier {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TechniqueHint {
     pub technique: String,
+    pub nudge: String,
+    pub walkthrough: String,
+    pub target_cells: Vec<usize>,
+    pub context_cells: Vec<usize>,
+    pub focus_cages: Vec<usize>,
+    pub candidate_combos: Vec<Vec<u8>>,
+    pub is_conflict: bool,
     pub message: String,
-    pub focus_cells: Vec<usize>,
+}
+
+impl TechniqueHint {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        technique: impl Into<String>,
+        nudge: impl Into<String>,
+        walkthrough: impl Into<String>,
+        mut target_cells: Vec<usize>,
+        mut context_cells: Vec<usize>,
+        mut focus_cages: Vec<usize>,
+        candidate_combos: Vec<Vec<u8>>,
+        is_conflict: bool,
+    ) -> Self {
+        // Preserve target_cells[0] as the primary focus square, deduping any repeats.
+        let mut seen_target = [false; 81];
+        target_cells.retain(|&c| {
+            if c < 81 && !seen_target[c] {
+                seen_target[c] = true;
+                true
+            } else {
+                false
+            }
+        });
+
+        // Remove target cells from context_cells and sort/dedup context_cells.
+        context_cells.retain(|&c| c < 81 && !seen_target[c]);
+        context_cells.sort_unstable();
+        context_cells.dedup();
+
+        focus_cages.sort_unstable();
+        focus_cages.dedup();
+
+        let walkthrough = walkthrough.into();
+        let message = walkthrough.clone();
+        Self {
+            technique: technique.into(),
+            nudge: nudge.into(),
+            walkthrough,
+            target_cells,
+            context_cells,
+            focus_cages,
+            candidate_combos,
+            is_conflict,
+            message,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -748,34 +801,745 @@ fn classify_classic_tier(puzzle: &[u8; 81]) -> (u8, u32) {
     }
 }
 
-/// Pure human-logic Technique Hint Coach: inspects the user's current board without spoiling the answer.
+struct CageAnalysis {
+    empties: Vec<usize>,
+    placed_sum: u8,
+    valid_combos: Vec<Vec<u8>>,
+    cell_allowed: Vec<u16>,
+    must_contain: u16,
+}
+
+fn generate_digit_combos(
+    k: usize,
+    target_sum: u8,
+    forbidden_mask: u16,
+    min_digit: u8,
+    current: &mut Vec<u8>,
+    out: &mut Vec<Vec<u8>>,
+) {
+    if k == 0 {
+        if target_sum == 0 {
+            out.push(current.clone());
+        }
+        return;
+    }
+    if min_digit > 9 || (10 - min_digit as usize) < k {
+        return;
+    }
+    // Prune with min/max possible remaining sums
+    let max_d = 9u8;
+    let min_possible: u8 = (0..k as u8).map(|i| min_digit + i).sum();
+    let max_possible: u8 = (0..k as u8).map(|i| max_d - i).sum();
+    if target_sum < min_possible || target_sum > max_possible {
+        return;
+    }
+    for d in min_digit..=9 {
+        if (forbidden_mask & (1u16 << d)) != 0 {
+            continue;
+        }
+        if d > target_sum {
+            break;
+        }
+        current.push(d);
+        generate_digit_combos(
+            k - 1,
+            target_sum - d,
+            forbidden_mask,
+            d + 1,
+            current,
+            out,
+        );
+        current.pop();
+    }
+}
+
+fn find_combo_assignments(
+    idx: usize,
+    empties: &[usize],
+    combo: &[u8],
+    used_combo: &mut [bool],
+    cands: &[u16; 81],
+    cell_allowed_out: &mut [u16],
+    found_any: &mut bool,
+) {
+    if idx == empties.len() {
+        *found_any = true;
+        return;
+    }
+    let cell = empties[idx];
+    let mask = cands[cell];
+    for (ci, &d) in combo.iter().enumerate() {
+        if !used_combo[ci] && (mask & (1u16 << (d - 1))) != 0 {
+            used_combo[ci] = true;
+            let mut branch_found = false;
+            find_combo_assignments(
+                idx + 1,
+                empties,
+                combo,
+                used_combo,
+                cands,
+                cell_allowed_out,
+                &mut branch_found,
+            );
+            used_combo[ci] = false;
+            if branch_found {
+                *found_any = true;
+                cell_allowed_out[idx] |= 1u16 << (d - 1);
+            }
+        }
+    }
+}
+
+fn analyze_cage(cage: &KillerCage, grid: &[u8], cands: &[u16; 81]) -> CageAnalysis {
+    let mut empties = Vec::new();
+    let mut placed_sum = 0u8;
+    let mut placed_mask = 0u16;
+    for &c in &cage.cells {
+        let v = grid[c];
+        if v == 0 {
+            empties.push(c);
+        } else {
+            placed_sum = placed_sum.saturating_add(v);
+            placed_mask |= 1u16 << v;
+        }
+    }
+
+    let k = empties.len();
+    let mut cell_allowed = vec![0u16; k];
+    if k == 0 || placed_sum >= cage.sum {
+        return CageAnalysis {
+            empties,
+            placed_sum,
+            valid_combos: Vec::new(),
+            cell_allowed,
+            must_contain: 0,
+        };
+    }
+
+    let rem_sum = cage.sum - placed_sum;
+    let mut raw_combos = Vec::new();
+    let mut cur = Vec::with_capacity(k);
+    generate_digit_combos(k, rem_sum, placed_mask, 1, &mut cur, &mut raw_combos);
+
+    let mut valid_combos = Vec::new();
+    let mut must_contain = 0x1FFu16;
+    let mut used_combo = vec![false; k];
+
+    for combo in raw_combos {
+        let mut local_allowed = vec![0u16; k];
+        let mut found = false;
+        if k <= 6 {
+            find_combo_assignments(
+                0,
+                &empties,
+                &combo,
+                &mut used_combo,
+                cands,
+                &mut local_allowed,
+                &mut found,
+            );
+        } else {
+            // Fallback for unusually large cages: check each digit fits at least one cell
+            found = true;
+            for (i, &cell) in empties.iter().enumerate() {
+                for &d in &combo {
+                    if (cands[cell] & (1u16 << (d - 1))) != 0 {
+                        local_allowed[i] |= 1u16 << (d - 1);
+                    }
+                }
+                if local_allowed[i] == 0 {
+                    found = false;
+                    break;
+                }
+            }
+        }
+        if found {
+            let mut cmask = 0u16;
+            for &d in &combo {
+                cmask |= 1u16 << (d - 1);
+            }
+            must_contain &= cmask;
+            for i in 0..k {
+                cell_allowed[i] |= local_allowed[i];
+            }
+            valid_combos.push(combo);
+        }
+    }
+
+    if valid_combos.is_empty() {
+        must_contain = 0;
+    }
+
+    CageAnalysis {
+        empties,
+        placed_sum,
+        valid_combos,
+        cell_allowed,
+        must_contain,
+    }
+}
+
+fn format_combo_plus(combo: &[u8]) -> String {
+    combo
+        .iter()
+        .map(|d| d.to_string())
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+fn format_combo_set(combo: &[u8]) -> String {
+    let inner = combo
+        .iter()
+        .map(|d| d.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{{{}}}", inner)
+}
+
+fn format_mask_digits(mask: u16) -> Vec<u8> {
+    (1..=9u8)
+        .filter(|&d| (mask & (1u16 << (d - 1))) != 0)
+        .collect()
+}
+
+fn house_cells_list(unit_type: usize, u: usize) -> [usize; 9] {
+    match unit_type {
+        0 => std::array::from_fn(|k| u * 9 + k),
+        1 => std::array::from_fn(|k| k * 9 + u),
+        _ => {
+            let br = (u / 3) * 3;
+            let bc = (u % 3) * 3;
+            std::array::from_fn(|k| (br + k / 3) * 9 + (bc + k % 3))
+        }
+    }
+}
+
+fn peer_cells_filled(idx: usize, grid: &[u8]) -> Vec<usize> {
+    let r = idx / 9;
+    let c = idx % 9;
+    let br = (r / 3) * 3;
+    let bc = (c / 3) * 3;
+    let mut peers = Vec::new();
+    for k in 0..9 {
+        let rc = r * 9 + k;
+        let cc = k * 9 + c;
+        let bc_cell = (br + k / 3) * 9 + (bc + k % 3);
+        for p in [rc, cc, bc_cell] {
+            if p != idx && grid[p] != 0 {
+                peers.push(p);
+            }
+        }
+    }
+    peers
+}
+
+fn check_rule_of_45_innie(
+    cages: &[KillerCage],
+    grid: &[u8],
+    house: &[usize],
+    target_total: u16,
+    house_label: &str,
+    plural_units: &str,
+    allow_generalized: bool,
+) -> Option<TechniqueHint> {
+    let mut in_house = [false; 81];
+    for &c in house {
+        in_house[c] = true;
+    }
+
+    let mut inner_cages: Vec<&KillerCage> = Vec::new();
+    let mut covered_by_inner = [false; 81];
+    for cage in cages {
+        if cage.cells.iter().all(|&c| in_house[c]) {
+            inner_cages.push(cage);
+            for &c in &cage.cells {
+                covered_by_inner[c] = true;
+            }
+        }
+    }
+    if inner_cages.is_empty() {
+        return None;
+    }
+
+    let leftover: Vec<usize> = house
+        .iter()
+        .copied()
+        .filter(|&c| !covered_by_inner[c])
+        .collect();
+    if leftover.is_empty() {
+        return None;
+    }
+
+    let inner_sum: u16 = inner_cages.iter().map(|c| c.sum as u16).sum();
+    let focus_cages: Vec<usize> = inner_cages.iter().map(|c| c.id).collect();
+    let is_band = target_total == 90;
+
+    if leftover.len() == 1 {
+        let target = leftover[0];
+        if grid[target] != 0 {
+            return None;
+        }
+        if target_total <= inner_sum {
+            return None;
+        }
+        let val = target_total - inner_sum;
+        if !(1..=9).contains(&val) {
+            return None;
+        }
+        // If all other cells in a single house are already filled, Naked Single is simpler.
+        if !is_band && house.iter().filter(|&&c| grid[c] == 0).count() == 1 {
+            return None;
+        }
+
+        let sums_clause = if inner_cages.len() <= 5 {
+            let expr = inner_cages
+                .iter()
+                .map(|c| c.sum.to_string())
+                .collect::<Vec<_>>()
+                .join(" + ");
+            format!("{} = {}", expr, inner_sum)
+        } else {
+            format!("{}", inner_sum)
+        };
+
+        let (nudge, walkthrough) = if is_band {
+            (
+                format!(
+                    "These {} total 90 together. Subtract the highlighted inner cages to find the lone remaining square.",
+                    house_label
+                ),
+                format!(
+                    "Two {} always sum to 2 × 45 = 90. The highlighted cages sitting completely inside these {} total {}, leaving only the highlighted cell: 90 − {} = {}.",
+                    plural_units, house_label, sums_clause, inner_sum, val
+                ),
+            )
+        } else {
+            (
+                format!(
+                    "Every {} sums to 45. Compare the highlighted cages inside this {} to find the lone remaining square.",
+                    house_label, house_label
+                ),
+                format!(
+                    "Every {} contains 1–9, so its total is always 45. The highlighted cages sitting completely inside this {} add up to {}, leaving only the highlighted cell: 45 − {} = {}.",
+                    house_label, house_label, sums_clause, inner_sum, val
+                ),
+            )
+        };
+
+        return Some(TechniqueHint::new(
+            "Rule of 45 · Innie",
+            nudge,
+            walkthrough,
+            vec![target],
+            house.to_vec(),
+            focus_cages,
+            Vec::new(),
+            false,
+        ));
+    }
+
+    if allow_generalized && !is_band {
+        let empty_leftover: Vec<usize> = leftover
+            .iter()
+            .copied()
+            .filter(|&c| grid[c] == 0)
+            .collect();
+        let has_empty_in_inner = inner_cages
+            .iter()
+            .any(|cg| cg.cells.iter().any(|&c| grid[c] == 0));
+        if empty_leftover.len() == 1 && has_empty_in_inner {
+            let target = empty_leftover[0];
+            let placed_leftover: Vec<u8> = leftover
+                .iter()
+                .copied()
+                .filter(|&c| c != target)
+                .map(|c| grid[c])
+                .collect();
+            let placed_sum: u16 = placed_leftover.iter().map(|&d| d as u16).sum();
+            let known_total = inner_sum + placed_sum;
+            if target_total <= known_total {
+                return None;
+            }
+            let val = target_total - known_total;
+            if !(1..=9).contains(&val) {
+                return None;
+            }
+            let digit_word = if placed_leftover.len() == 1 {
+                "digit"
+            } else {
+                "digits"
+            };
+            return Some(TechniqueHint::new(
+                "Rule of 45 · Innie",
+                format!(
+                    "Every {} sums to 45. Combine the highlighted cages and placed digits in this {} to solve the highlighted cell.",
+                    house_label, house_label
+                ),
+                format!(
+                    "Every {} sums to 45. Inside this {}, the highlighted cages total {} and the other placed {} add {} (total {}), so the highlighted cell must be 45 − {} = {}.",
+                    house_label, house_label, inner_sum, digit_word, placed_sum, known_total, known_total, val
+                ),
+                vec![target],
+                house.to_vec(),
+                focus_cages,
+                Vec::new(),
+                false,
+            ));
+        }
+    }
+
+    None
+}
+
+fn check_rule_of_45_outie(
+    cages: &[KillerCage],
+    grid: &[u8],
+    house: &[usize],
+    target_total: u16,
+    house_label: &str,
+    plural_units: &str,
+    allow_generalized: bool,
+) -> Option<TechniqueHint> {
+    let mut in_house = [false; 81];
+    for &c in house {
+        in_house[c] = true;
+    }
+
+    let covering_cages: Vec<&KillerCage> = cages
+        .iter()
+        .filter(|cg| cg.cells.iter().any(|&c| in_house[c]))
+        .collect();
+    if covering_cages.is_empty() {
+        return None;
+    }
+
+    let mut spill = Vec::new();
+    for cg in &covering_cages {
+        for &c in &cg.cells {
+            if !in_house[c] {
+                spill.push(c);
+            }
+        }
+    }
+    if spill.is_empty() {
+        return None;
+    }
+
+    let cover_sum: u16 = covering_cages.iter().map(|c| c.sum as u16).sum();
+    if cover_sum <= target_total {
+        return None;
+    }
+    let spill_total = cover_sum - target_total;
+    let focus_cages: Vec<usize> = covering_cages.iter().map(|c| c.id).collect();
+    let is_band = target_total == 90;
+
+    if spill.len() == 1 {
+        let target = spill[0];
+        if grid[target] != 0 || !(1..=9).contains(&spill_total) {
+            return None;
+        }
+        let mut context = house.to_vec();
+        for cg in &covering_cages {
+            context.extend_from_slice(&cg.cells);
+        }
+        let (nudge, walkthrough) = if is_band {
+            (
+                format!(
+                    "The highlighted cages cover these {} (total 90) and spill out by just one cell.",
+                    house_label
+                ),
+                format!(
+                    "Two {} always total 2 × 45 = 90. The highlighted cages covering these {} add up to {} and spill out by one cell, so the highlighted cell must be {} − 90 = {}.",
+                    plural_units, house_label, cover_sum, cover_sum, spill_total
+                ),
+            )
+        } else {
+            (
+                format!(
+                    "The highlighted cages cover this entire {} and spill out by just one cell—use the Rule of 45.",
+                    house_label
+                ),
+                format!(
+                    "Every {} sums to 45. The highlighted cages covering this {} total {} and stick out by one cell, so the highlighted cell must be {} − 45 = {}.",
+                    house_label, house_label, cover_sum, cover_sum, spill_total
+                ),
+            )
+        };
+        return Some(TechniqueHint::new(
+            "Rule of 45 · Outie",
+            nudge,
+            walkthrough,
+            vec![target],
+            context,
+            focus_cages,
+            Vec::new(),
+            false,
+        ));
+    }
+
+    if allow_generalized && !is_band {
+        let empty_spill: Vec<usize> = spill.iter().copied().filter(|&c| grid[c] == 0).collect();
+        let has_empty_in_house = house.iter().any(|&c| grid[c] == 0);
+        if empty_spill.len() == 1 && has_empty_in_house {
+            let target = empty_spill[0];
+            let placed_spill_sum: u16 = spill
+                .iter()
+                .copied()
+                .filter(|&c| c != target)
+                .map(|c| grid[c] as u16)
+                .sum();
+            if spill_total <= placed_spill_sum {
+                return None;
+            }
+            let val = spill_total - placed_spill_sum;
+            if !(1..=9).contains(&val) {
+                return None;
+            }
+            let mut context = house.to_vec();
+            for cg in &covering_cages {
+                context.extend_from_slice(&cg.cells);
+            }
+            return Some(TechniqueHint::new(
+                "Rule of 45 · Outie",
+                format!(
+                    "The highlighted cages cover this {} and spill outside—subtract the placed outside digits to solve the highlighted cell.",
+                    house_label
+                ),
+                format!(
+                    "Every {} sums to 45. The highlighted cages covering this {} total {}, so the cells spilling outside must sum to {} − 45 = {}. Subtracting the already-placed outside digits ({}) leaves {} − {} = {}.",
+                    house_label,
+                    house_label,
+                    cover_sum,
+                    cover_sum,
+                    spill_total,
+                    placed_spill_sum,
+                    spill_total,
+                    placed_spill_sum,
+                    val
+                ),
+                vec![target],
+                context,
+                focus_cages,
+                Vec::new(),
+                false,
+            ));
+        }
+    }
+
+    None
+}
+
+/// Pure human-logic Technique Hint Coach: inspects the user's current board, highlights the exact
+/// cells/cages visually (zero R#C# / Row X, Column Y jargon), and teaches real Killer & Classic logic.
 pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> TechniqueHint {
     if current_grid.len() != 81 {
-        return TechniqueHint {
-            technique: "Board".to_string(),
-            message: "Keep filling cells to analyze the board.".to_string(),
-            focus_cells: Vec::new(),
-        };
+        return TechniqueHint::new(
+            "Board",
+            "Keep filling cells to analyze the board.",
+            "Keep filling cells to analyze the board.",
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            false,
+        );
     }
 
-    // 1. Check if the user has any wrong digit placed
-    let wrong: Vec<usize> = (0..81)
-        .filter(|&i| current_grid[i] != 0 && current_grid[i] != ch.solution[i])
-        .collect();
-    if !wrong.is_empty() {
-        let first = wrong[0];
-        return TechniqueHint {
-            technique: "Check Entry".to_string(),
-            message: format!(
-                "R{}C{} doesn't match the unique solution. Double-check how you deduced it.",
-                first / 9 + 1,
-                first % 9 + 1
+    let is_killer = !ch.cages.is_empty();
+    let mut cell_to_cage = [None::<usize>; 81];
+    for (ci, cage) in ch.cages.iter().enumerate() {
+        for &c in &cage.cells {
+            if c < 81 {
+                cell_to_cage[c] = Some(ci);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. MISTAKE / CONFLICT CHECK (always first so we never teach on a broken board)
+    // -------------------------------------------------------------------------
+
+    // 1a. Direct Sudoku rule violation (duplicate in row, column, or 3×3 box)
+    for (unit_type, unit_name) in [(2usize, "3×3 box"), (0, "row"), (1, "column")] {
+        for u in 0..9 {
+            let cells = house_cells_list(unit_type, u);
+            let mut seen_pos = [None::<usize>; 10];
+            for &cell in &cells {
+                let v = current_grid[cell];
+                if !(1..=9).contains(&v) {
+                    continue;
+                }
+                if let Some(prev) = seen_pos[v as usize] {
+                    // Prefer targeting the user-entered cell if one is a given
+                    let mut targets = if ch.puzzle[cell] == 0 && ch.puzzle[prev] != 0 {
+                        vec![cell, prev]
+                    } else if ch.puzzle[prev] == 0 && ch.puzzle[cell] != 0 {
+                        vec![prev, cell]
+                    } else if current_grid[cell] != ch.solution[cell] {
+                        vec![cell, prev]
+                    } else {
+                        vec![prev, cell]
+                    };
+                    // Focus only the user-entered conflicting cell if the other is a locked given
+                    if ch.puzzle[targets[1]] != 0 {
+                        targets.truncate(1);
+                    }
+                    return TechniqueHint::new(
+                        "Check Conflict",
+                        format!("The highlighted {} appears twice in this {}.", v, unit_name),
+                        format!(
+                            "Every {} must contain 1–9 without repeats, but {} appears more than once in this highlighted {}. Clear the conflicting entry.",
+                            unit_name, v, unit_name
+                        ),
+                        targets,
+                        cells.to_vec(),
+                        Vec::new(),
+                        Vec::new(),
+                        true,
+                    );
+                }
+                seen_pos[v as usize] = Some(cell);
+            }
+        }
+    }
+
+    // 1b. Killer cage rule violations (duplicate in cage, sum exceeded, impossible remaining sum)
+    if is_killer {
+        for cage in &ch.cages {
+            let mut seen_pos = [None::<usize>; 10];
+            let mut placed_sum = 0u8;
+            let mut placed_mask = 0u16;
+            let mut empties = Vec::new();
+            let mut user_filled = Vec::new();
+
+            for &cell in &cage.cells {
+                let v = current_grid[cell];
+                if v == 0 {
+                    empties.push(cell);
+                    continue;
+                }
+                if ch.puzzle[cell] == 0 {
+                    user_filled.push(cell);
+                }
+                if let Some(prev) = seen_pos[v as usize] {
+                    let targets = if ch.puzzle[cell] == 0 {
+                        vec![cell, prev]
+                    } else {
+                        vec![prev, cell]
+                    };
+                    return TechniqueHint::new(
+                        "Check Conflict",
+                        format!("The highlighted {}-cage has a repeated {}.", cage.sum, v),
+                        format!(
+                            "Digits cannot repeat inside a Killer cage. The highlighted {}-cage contains more than one {}—clear the duplicate.",
+                            cage.sum, v
+                        ),
+                        targets,
+                        cage.cells.clone(),
+                        vec![cage.id],
+                        Vec::new(),
+                        true,
+                    );
+                }
+                seen_pos[v as usize] = Some(cell);
+                placed_sum = placed_sum.saturating_add(v);
+                placed_mask |= 1u16 << v;
+            }
+
+            if placed_sum > cage.sum || (empties.is_empty() && placed_sum != cage.sum) {
+                let targets = if user_filled.is_empty() {
+                    cage.cells.clone()
+                } else {
+                    user_filled
+                };
+                let relation = if placed_sum > cage.sum {
+                    "exceeds"
+                } else {
+                    "doesn't match"
+                };
+                return TechniqueHint::new(
+                    "Check Conflict",
+                    format!(
+                        "The highlighted {}-cage currently sums to {}, which {} {}.",
+                        cage.sum, placed_sum, relation, cage.sum
+                    ),
+                    format!(
+                        "The placed digits inside the highlighted {}-cage add up to {}, which {} the cage total of {}. Adjust an entry in this cage.",
+                        cage.sum, placed_sum, relation, cage.sum
+                    ),
+                    targets,
+                    cage.cells.clone(),
+                    vec![cage.id],
+                    Vec::new(),
+                    true,
+                );
+            }
+
+            if !empties.is_empty() && !user_filled.is_empty() {
+                let rem_sum = cage.sum - placed_sum;
+                let mut raw_combos = Vec::new();
+                let mut cur = Vec::with_capacity(empties.len());
+                generate_digit_combos(
+                    empties.len(),
+                    rem_sum,
+                    placed_mask,
+                    1,
+                    &mut cur,
+                    &mut raw_combos,
+                );
+                if raw_combos.is_empty() {
+                    let cell_word = if empties.len() == 1 { "cell" } else { "cells" };
+                    return TechniqueHint::new(
+                        "Check Conflict",
+                        format!(
+                            "The highlighted {}-cage can no longer reach {} with unused digits.",
+                            cage.sum, cage.sum
+                        ),
+                        format!(
+                            "With {} already placed in the highlighted {}-cage, the remaining {} empty {} would need to total {} using unused digits 1–9—which is impossible. Adjust an entry in this cage.",
+                            placed_sum,
+                            cage.sum,
+                            empties.len(),
+                            cell_word,
+                            rem_sum
+                        ),
+                        user_filled,
+                        cage.cells.clone(),
+                        vec![cage.id],
+                        Vec::new(),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    // 1c. Globally wrong digit (locally legal, but contradicts the unique solution)
+    if let Some(wrong_cell) = (0..81).find(|&i| current_grid[i] != 0 && current_grid[i] != ch.solution[i]) {
+        let val = current_grid[wrong_cell];
+        let (context, focus_cages) = if let Some(ci) = cell_to_cage[wrong_cell] {
+            (ch.cages[ci].cells.clone(), vec![ch.cages[ci].id])
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        return TechniqueHint::new(
+            "Check Entry",
+            "The highlighted digit leads to a contradiction later in the puzzle.",
+            format!(
+                "Even though {} doesn't break a rule right away, it doesn't fit the unique solution. Clear the highlighted cell and re-check the step that placed it.",
+                val
             ),
-            focus_cells: vec![first],
-        };
+            vec![wrong_cell],
+            context,
+            focus_cages,
+            Vec::new(),
+            true,
+        );
     }
 
-    // Build candidate masks from current_grid
+    // -------------------------------------------------------------------------
+    // Build pure Sudoku candidate masks from current_grid
+    // -------------------------------------------------------------------------
     let mut cands = [0x1FFu16; 81];
     for i in 0..81 {
         let v = current_grid[i];
@@ -794,8 +1558,40 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
         }
     }
 
-    // 2. Killer-specific cage single (if a cage has only 1 empty cell left)
+    // -------------------------------------------------------------------------
+    // 2. SINGLE-CELL CAGE (Killer)
+    // -------------------------------------------------------------------------
     for cage in &ch.cages {
+        if cage.cells.len() == 1 {
+            let cell = cage.cells[0];
+            if current_grid[cell] == 0 {
+                return TechniqueHint::new(
+                    "Single-Cell Cage",
+                    format!(
+                        "Look at the highlighted single-cell {}-cage—its sum gives the digit directly.",
+                        cage.sum
+                    ),
+                    format!(
+                        "A 1-cell cage must hold its exact sum. The highlighted cell is alone in a {}-cage, so it must be {}.",
+                        cage.sum, cage.sum
+                    ),
+                    vec![cell],
+                    Vec::new(),
+                    vec![cage.id],
+                    vec![vec![cage.sum]],
+                    false,
+                );
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. CAGE COMPLETION (Killer: 1 empty cell remaining in a multi-cell cage)
+    // -------------------------------------------------------------------------
+    for cage in &ch.cages {
+        if cage.cells.len() < 2 {
+            continue;
+        }
         let empties: Vec<usize> = cage
             .cells
             .iter()
@@ -803,180 +1599,571 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
             .filter(|&c| current_grid[c] == 0)
             .collect();
         if empties.len() == 1 {
-            let cell = empties[0];
-            return TechniqueHint {
-                technique: "Cage Sum".to_string(),
-                message: format!(
-                    "Only R{}C{} is left in the {}-sum cage—subtract the placed digits from {}.",
-                    cell / 9 + 1,
-                    cell % 9 + 1,
-                    cage.sum,
-                    cage.sum
-                ),
-                focus_cells: vec![cell],
+            let target = empties[0];
+            let placed_cells: Vec<usize> = cage
+                .cells
+                .iter()
+                .copied()
+                .filter(|&c| c != target)
+                .collect();
+            let placed_vals: Vec<u8> = placed_cells.iter().map(|&c| current_grid[c]).collect();
+            let placed_sum: u8 = placed_vals.iter().sum();
+            let rem = cage.sum.saturating_sub(placed_sum);
+            let walkthrough = if placed_vals.len() == 1 {
+                format!(
+                    "The highlighted {}-cage already contains {}, leaving one empty square. Subtracting gives {} − {} = {}.",
+                    cage.sum, placed_vals[0], cage.sum, placed_vals[0], rem
+                )
+            } else {
+                let expr = format_combo_plus(&placed_vals);
+                format!(
+                    "The placed digits in the highlighted {}-cage add up to {} = {}. The last empty square must be {} − {} = {}.",
+                    cage.sum, expr, placed_sum, cage.sum, placed_sum, rem
+                )
             };
+            return TechniqueHint::new(
+                "Cage Completion",
+                format!(
+                    "Only one square is left in the highlighted {}-cage—subtract the placed digits from {}.",
+                    cage.sum, cage.sum
+                ),
+                walkthrough,
+                vec![target],
+                placed_cells,
+                vec![cage.id],
+                Vec::new(),
+                false,
+            );
         }
     }
 
-    // 3. Naked Single
-    for i in 0..81 {
-        if current_grid[i] == 0 && cands[i].count_ones() == 1 {
-            return TechniqueHint {
-                technique: "Naked Single".to_string(),
-                message: format!(
-                    "Look at R{}C{}: eight of the nine digits already appear in its row, column, or 3×3 box.",
-                    i / 9 + 1,
-                    i % 9 + 1
-                ),
-                focus_cells: vec![i],
-            };
+    // -------------------------------------------------------------------------
+    // 4 & 5. RULE OF 45 — INNIE & OUTIE (Killer: 1-house = 45, then 2-house = 90)
+    // -------------------------------------------------------------------------
+    if is_killer {
+        // 1-house single units: boxes first (most visual), then rows, then columns
+        let single_houses: Vec<(Vec<usize>, &'static str, &'static str)> = {
+            let mut list = Vec::with_capacity(27);
+            for b in 0..9 {
+                list.push((house_cells_list(2, b).to_vec(), "3×3 box", "3×3 boxes"));
+            }
+            for r in 0..9 {
+                list.push((house_cells_list(0, r).to_vec(), "row", "rows"));
+            }
+            for c in 0..9 {
+                list.push((house_cells_list(1, c).to_vec(), "column", "columns"));
+            }
+            list
+        };
+
+        // 4a. Pure 1-house Innie (45)
+        for (house, label, plural) in &single_houses {
+            if let Some(h) = check_rule_of_45_innie(&ch.cages, current_grid, house, 45, label, plural, false) {
+                return h;
+            }
+        }
+        // 5a. Pure 1-house Outie (45)
+        for (house, label, plural) in &single_houses {
+            if let Some(h) = check_rule_of_45_outie(&ch.cages, current_grid, house, 45, label, plural, false) {
+                return h;
+            }
+        }
+        // 4b. Generalized 1-house Innie (45, with placed leftover digits)
+        for (house, label, plural) in &single_houses {
+            if let Some(h) = check_rule_of_45_innie(&ch.cages, current_grid, house, 45, label, plural, true) {
+                return h;
+            }
+        }
+        // 5b. Generalized 1-house Outie (45, with placed outside digits)
+        for (house, label, plural) in &single_houses {
+            if let Some(h) = check_rule_of_45_outie(&ch.cages, current_grid, house, 45, label, plural, true) {
+                return h;
+            }
+        }
+
+        // 2-house adjacent bands (total = 90)
+        let mut two_houses: Vec<(Vec<usize>, &'static str, &'static str)> = Vec::with_capacity(28);
+        for r in 0..8 {
+            let mut cells = house_cells_list(0, r).to_vec();
+            cells.extend_from_slice(&house_cells_list(0, r + 1));
+            two_houses.push((cells, "two rows", "rows"));
+        }
+        for c in 0..8 {
+            let mut cells = house_cells_list(1, c).to_vec();
+            cells.extend_from_slice(&house_cells_list(1, c + 1));
+            two_houses.push((cells, "two columns", "columns"));
+        }
+        for &(b1, b2) in &[
+            (0usize, 1usize),
+            (1, 2),
+            (3, 4),
+            (4, 5),
+            (6, 7),
+            (7, 8),
+            (0, 3),
+            (3, 6),
+            (1, 4),
+            (4, 7),
+            (2, 5),
+            (5, 8),
+        ] {
+            let mut cells = house_cells_list(2, b1).to_vec();
+            cells.extend_from_slice(&house_cells_list(2, b2));
+            two_houses.push((cells, "two 3×3 boxes", "3×3 boxes"));
+        }
+
+        // 4c. 2-house Band Innie (90)
+        for (house, label, plural) in &two_houses {
+            if let Some(h) = check_rule_of_45_innie(&ch.cages, current_grid, house, 90, label, plural, false) {
+                return h;
+            }
+        }
+        // 5c. 2-house Band Outie (90)
+        for (house, label, plural) in &two_houses {
+            if let Some(h) = check_rule_of_45_outie(&ch.cages, current_grid, house, 90, label, plural, false) {
+                return h;
+            }
         }
     }
 
-    // 4. Hidden Single (Box, Row, Col)
-    for (unit_type, label) in [(2usize, "Box"), (0, "Row"), (1, "Column")] {
-        for u in 0..9 {
-            let cells: [usize; 9] = match unit_type {
-                0 => std::array::from_fn(|k| u * 9 + k),
-                1 => std::array::from_fn(|k| k * 9 + u),
-                _ => {
-                    let br = (u / 3) * 3;
-                    let bc = (u % 3) * 3;
-                    std::array::from_fn(|k| (br + k / 3) * 9 + (bc + k % 3))
-                }
-            };
-            for d in 1..=9u8 {
-                let bit = 1u16 << (d - 1);
-                let mut count = 0;
-                let mut pos = 0;
-                for &cell in &cells {
-                    if current_grid[cell] == 0 && (cands[cell] & bit) != 0 {
-                        count += 1;
-                        pos = cell;
+    // -------------------------------------------------------------------------
+    // Analyze all cages (for Killer-filtered candidates, unique combos, & cage-locked digits)
+    // -------------------------------------------------------------------------
+    let cage_analyses: Vec<CageAnalysis> = ch
+        .cages
+        .iter()
+        .map(|cg| analyze_cage(cg, current_grid, &cands))
+        .collect();
+
+    let mut effective_cands = cands;
+    for analysis in &cage_analyses {
+        for (k, &cell) in analysis.empties.iter().enumerate() {
+            if analysis.cell_allowed[k] != 0 {
+                effective_cands[cell] &= analysis.cell_allowed[k];
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. CAGE-CONSTRAINED NAKED SINGLE (cage sum + peers force a specific cell to 1 digit)
+    // -------------------------------------------------------------------------
+    if is_killer {
+        for (ci, cage) in ch.cages.iter().enumerate() {
+            let analysis = &cage_analyses[ci];
+            if analysis.empties.len() < 2 || analysis.valid_combos.is_empty() {
+                continue;
+            }
+            for (k, &cell) in analysis.empties.iter().enumerate() {
+                let allowed = analysis.cell_allowed[k];
+                if allowed.count_ones() == 1 && cands[cell].count_ones() > 1 {
+                    let forced = (allowed.trailing_zeros() as u8) + 1;
+                    let mut context = cage.cells.clone();
+                    // Add peer cells holding digits from the valid combos that eliminate other options
+                    let mut combo_digits_mask = 0u16;
+                    for combo in &analysis.valid_combos {
+                        for &d in combo {
+                            combo_digits_mask |= 1u16 << d;
+                        }
                     }
-                }
-                if count == 1 {
-                    return TechniqueHint {
-                        technique: "Hidden Single".to_string(),
-                        message: format!(
-                            "In {} {}, there is only one cell that can hold the digit {} (check R{}C{}).",
-                            label,
-                            u + 1,
-                            d,
-                            pos / 9 + 1,
-                            pos % 9 + 1
-                        ),
-                        focus_cells: vec![pos],
+                    for p in peer_cells_filled(cell, current_grid) {
+                        let pv = current_grid[p];
+                        if pv != forced && (combo_digits_mask & (1u16 << pv)) != 0 {
+                            context.push(p);
+                        }
+                    }
+                    let (technique, walkthrough) = if analysis.valid_combos.len() == 1 {
+                        let combo_str = format_combo_set(&analysis.valid_combos[0]);
+                        (
+                            "Unique Cage Sum",
+                            format!(
+                                "The remaining squares in the highlighted {}-cage can only use {}. Digits already in this cell's row, column, or 3×3 box rule out the other options, forcing the highlighted cell to be {}.",
+                                cage.sum, combo_str, forced
+                            ),
+                        )
+                    } else {
+                        (
+                            "Filtered Cage Sum",
+                            format!(
+                                "Only {} valid combinations remain for the highlighted {}-cage. Because of peers in its row, column, and 3×3 box, the highlighted cell can only be {}.",
+                                analysis.valid_combos.len(),
+                                cage.sum,
+                                forced
+                            ),
+                        )
                     };
+                    return TechniqueHint::new(
+                        technique,
+                        format!(
+                            "Check the valid combinations for the highlighted {}-cage—peer digits force the highlighted square to a single value.",
+                            cage.sum
+                        ),
+                        walkthrough,
+                        vec![cell],
+                        context,
+                        vec![cage.id],
+                        analysis.valid_combos.iter().take(6).cloned().collect(),
+                        false,
+                    );
                 }
             }
         }
     }
 
-    // 5. Pointing Pair / Locked Candidates
+    // -------------------------------------------------------------------------
+    // 7. CLASSIC NAKED SINGLE
+    // -------------------------------------------------------------------------
+    for i in 0..81 {
+        if current_grid[i] == 0 && cands[i].count_ones() == 1 {
+            let d = (cands[i].trailing_zeros() as u8) + 1;
+            return TechniqueHint::new(
+                "Naked Single",
+                "Look at the highlighted square—eight of the nine digits already appear in its row, column, or 3×3 box.",
+                format!(
+                    "Every digit except {} is already placed in the highlighted cell's row, column, or 3×3 box, so only {} can go here.",
+                    d, d
+                ),
+                vec![i],
+                peer_cells_filled(i, current_grid),
+                Vec::new(),
+                Vec::new(),
+                false,
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. HIDDEN SINGLE (first pure Sudoku, then cage-constrained for Killer)
+    // -------------------------------------------------------------------------
+    for pass in 0..2 {
+        if pass == 1 && !is_killer {
+            break;
+        }
+        let active_cands = if pass == 0 { &cands } else { &effective_cands };
+        for (unit_type, label) in [(2usize, "3×3 box"), (0, "row"), (1, "column")] {
+            for u in 0..9 {
+                let cells = house_cells_list(unit_type, u);
+                for d in 1..=9u8 {
+                    let bit = 1u16 << (d - 1);
+                    let mut count = 0;
+                    let mut pos = 0;
+                    for &cell in &cells {
+                        if current_grid[cell] == 0 && (active_cands[cell] & bit) != 0 {
+                            count += 1;
+                            pos = cell;
+                        }
+                    }
+                    if count == 1 {
+                        let mut focus_cages = Vec::new();
+                        let extra_note = if pass == 1 {
+                            for &cell in &cells {
+                                if cell != pos
+                                    && current_grid[cell] == 0
+                                    && (cands[cell] & bit) != 0
+                                {
+                                    if let Some(ci) = cell_to_cage[cell] {
+                                        focus_cages.push(ch.cages[ci].id);
+                                    }
+                                }
+                            }
+                            " or their cage sums"
+                        } else {
+                            ""
+                        };
+                        return TechniqueHint::new(
+                            "Hidden Single",
+                            format!(
+                                "In this highlighted {}, there is only one square where {} can go.",
+                                label, d
+                            ),
+                            format!(
+                                "Every other empty square in this highlighted {} is blocked from holding {} by its peers{}. That leaves only the highlighted cell for {}.",
+                                label, d, extra_note, d
+                            ),
+                            vec![pos],
+                            cells.to_vec(),
+                            focus_cages,
+                            Vec::new(),
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. UNIQUE CAGE COMBINATIONS / MAGIC SUMS (Killer: only 1 valid digit combo)
+    // -------------------------------------------------------------------------
+    if is_killer {
+        let best_unique = ch
+            .cages
+            .iter()
+            .enumerate()
+            .filter(|(ci, _)| {
+                let a = &cage_analyses[*ci];
+                a.empties.len() >= 2 && a.valid_combos.len() == 1
+            })
+            .min_by_key(|(ci, cg)| (cage_analyses[*ci].empties.len(), cg.sum));
+
+        if let Some((ci, cage)) = best_unique {
+            let analysis = &cage_analyses[ci];
+            let combo = &analysis.valid_combos[0];
+            let rem_sum = cage.sum - analysis.placed_sum;
+            let k = analysis.empties.len();
+            let filled_in_cage: Vec<usize> = cage
+                .cells
+                .iter()
+                .copied()
+                .filter(|&c| current_grid[c] != 0)
+                .collect();
+            return TechniqueHint::new(
+                "Unique Cage Sum",
+                format!(
+                    "The highlighted {}-cage has only one possible digit combination—pencil those candidates in.",
+                    cage.sum
+                ),
+                format!(
+                    "There is only one way to make {} with {} distinct digits here: {}. Pencil {} into these highlighted squares—they lock those digits out of any shared row, column, or 3×3 box.",
+                    rem_sum,
+                    k,
+                    format_combo_plus(combo),
+                    format_combo_set(combo)
+                ),
+                analysis.empties.clone(),
+                filled_in_cage,
+                vec![cage.id],
+                vec![combo.clone()],
+                false,
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. CAGE-LOCKED CANDIDATES / POINTING DIGITS (Killer)
+    // -------------------------------------------------------------------------
+    if is_killer {
+        for (ci, cage) in ch.cages.iter().enumerate() {
+            let analysis = &cage_analyses[ci];
+            if analysis.empties.len() < 2 || analysis.must_contain == 0 {
+                continue;
+            }
+            let first = analysis.empties[0];
+            let r0 = first / 9;
+            let c0 = first % 9;
+            let b0 = box_of(r0, c0);
+            let same_row = analysis.empties.iter().all(|&c| c / 9 == r0);
+            let same_col = analysis.empties.iter().all(|&c| c % 9 == c0);
+            let same_box = analysis
+                .empties
+                .iter()
+                .all(|&c| box_of(c / 9, c % 9) == b0);
+
+            let houses: Vec<([usize; 9], &'static str)> = [
+                same_box.then(|| (house_cells_list(2, b0), "3×3 box")),
+                same_row.then(|| (house_cells_list(0, r0), "row")),
+                same_col.then(|| (house_cells_list(1, c0), "column")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+
+            for (house, house_label) in houses {
+                for d in format_mask_digits(analysis.must_contain) {
+                    let bit = 1u16 << (d - 1);
+                    let victims: Vec<usize> = house
+                        .iter()
+                        .copied()
+                        .filter(|&cell| {
+                            current_grid[cell] == 0
+                                && !cage.cells.contains(&cell)
+                                && (effective_cands[cell] & bit) != 0
+                        })
+                        .collect();
+                    if victims.is_empty() {
+                        continue;
+                    }
+                    // Prefer reporting if eliminating `d` immediately yields a single in a victim cell
+                    if let Some(&single_victim) = victims
+                        .iter()
+                        .find(|&&v| (effective_cands[v] & !bit).count_ones() == 1)
+                    {
+                        let forced = ((effective_cands[single_victim] & !bit).trailing_zeros() as u8) + 1;
+                        let mut context = house.to_vec();
+                        context.extend_from_slice(&cage.cells);
+                        return TechniqueHint::new(
+                            "Cage-Locked Digit",
+                            format!(
+                                "The highlighted {}-cage must contain {}, which rules {} out of the highlighted square.",
+                                cage.sum, d, d
+                            ),
+                            format!(
+                                "Every valid combination for the highlighted {}-cage includes {}, locking {} inside that cage within this {}. Removing {} from the highlighted cell leaves only {}.",
+                                cage.sum, d, d, house_label, d, forced
+                            ),
+                            vec![single_victim],
+                            context,
+                            vec![cage.id],
+                            analysis.valid_combos.iter().take(6).cloned().collect(),
+                            false,
+                        );
+                    }
+
+                    let mut context = house.to_vec();
+                    context.extend_from_slice(&cage.cells);
+                    return TechniqueHint::new(
+                        "Cage-Locked Digit",
+                        format!(
+                            "The highlighted {}-cage must contain {}—eliminate {} from the highlighted squares in this {}.",
+                            cage.sum, d, d, house_label
+                        ),
+                        format!(
+                            "Every valid way to complete the highlighted {}-cage requires a {}. Because its empty cells all sit inside this {}, {} cannot appear in any of the highlighted squares outside the cage.",
+                            cage.sum, d, house_label, d
+                        ),
+                        victims,
+                        context,
+                        vec![cage.id],
+                        analysis.valid_combos.iter().take(6).cloned().collect(),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. POINTING PAIR / TRIPLE (Locked Candidates in 3×3 Box)
+    // -------------------------------------------------------------------------
     for b in 0..9 {
         let br = (b / 3) * 3;
         let bc = (b % 3) * 3;
+        let box_cells = house_cells_list(2, b);
         for d in 1..=9u8 {
             let bit = 1u16 << (d - 1);
             let mut positions = Vec::new();
-            for k in 0..9 {
-                let idx = (br + k / 3) * 9 + (bc + k % 3);
-                if current_grid[idx] == 0 && (cands[idx] & bit) != 0 {
+            for &idx in &box_cells {
+                if current_grid[idx] == 0 && (effective_cands[idx] & bit) != 0 {
                     positions.push(idx);
                 }
             }
             if positions.len() >= 2 {
-                let same_r = positions.iter().all(|&p| p / 9 == positions[0] / 9);
-                if same_r {
+                let tech = if positions.len() == 2 {
+                    "Pointing Pair"
+                } else {
+                    "Pointing Triple"
+                };
+                if positions.iter().all(|&p| p / 9 == positions[0] / 9) {
                     let r = positions[0] / 9;
-                    let has_elim = (0..9)
-                        .any(|c| (c < bc || c >= bc + 3) && (cands[r * 9 + c] & bit) != 0);
-                    if has_elim {
-                        return TechniqueHint {
-                            technique: "Pointing Pair".to_string(),
-                            message: format!(
-                                "In Box {}, digit {} is locked into Row {}. Eliminate {} from the rest of Row {}.",
-                                b + 1,
-                                d,
-                                r + 1,
-                                d,
-                                r + 1
+                    let elims: Vec<usize> = (0..9)
+                        .filter_map(|c| {
+                            if c < bc || c >= bc + 3 {
+                                let idx = r * 9 + c;
+                                if current_grid[idx] == 0 && (effective_cands[idx] & bit) != 0 {
+                                    return Some(idx);
+                                }
+                            }
+                            None
+                        })
+                        .collect();
+                    if !elims.is_empty() {
+                        let mut context = box_cells.to_vec();
+                        context.extend_from_slice(&house_cells_list(0, r));
+                        return TechniqueHint::new(
+                            tech,
+                            format!(
+                                "In this 3×3 box, {} is locked into the highlighted squares—eliminate {} from the rest of this row.",
+                                d, d
                             ),
-                            focus_cells: positions,
-                        };
+                            format!(
+                                "Every remaining spot for {} in this highlighted 3×3 box lines up in the same row. That means {} cannot appear anywhere else along this highlighted row.",
+                                d, d
+                            ),
+                            positions,
+                            context,
+                            Vec::new(),
+                            Vec::new(),
+                            false,
+                        );
                     }
                 }
-                let same_c = positions.iter().all(|&p| p % 9 == positions[0] % 9);
-                if same_c {
+                if positions.iter().all(|&p| p % 9 == positions[0] % 9) {
                     let c = positions[0] % 9;
-                    let has_elim = (0..9)
-                        .any(|r| (r < br || r >= br + 3) && (cands[r * 9 + c] & bit) != 0);
-                    if has_elim {
-                        return TechniqueHint {
-                            technique: "Pointing Pair".to_string(),
-                            message: format!(
-                                "In Box {}, digit {} is locked into Column {}. Eliminate {} from the rest of Column {}.",
-                                b + 1,
-                                d,
-                                c + 1,
-                                d,
-                                c + 1
+                    let elims: Vec<usize> = (0..9)
+                        .filter_map(|r| {
+                            if r < br || r >= br + 3 {
+                                let idx = r * 9 + c;
+                                if current_grid[idx] == 0 && (effective_cands[idx] & bit) != 0 {
+                                    return Some(idx);
+                                }
+                            }
+                            None
+                        })
+                        .collect();
+                    if !elims.is_empty() {
+                        let mut context = box_cells.to_vec();
+                        context.extend_from_slice(&house_cells_list(1, c));
+                        return TechniqueHint::new(
+                            tech,
+                            format!(
+                                "In this 3×3 box, {} is locked into the highlighted squares—eliminate {} from the rest of this column.",
+                                d, d
                             ),
-                            focus_cells: positions,
-                        };
+                            format!(
+                                "Every remaining spot for {} in this highlighted 3×3 box lines up in the same column. That means {} cannot appear anywhere else along this highlighted column.",
+                                d, d
+                            ),
+                            positions,
+                            context,
+                            Vec::new(),
+                            Vec::new(),
+                            false,
+                        );
                     }
                 }
             }
         }
     }
 
-    // 6. Naked Pair
-    for (unit_type, label) in [(0usize, "Row"), (1, "Column"), (2, "Box")] {
+    // -------------------------------------------------------------------------
+    // 12. NAKED PAIR
+    // -------------------------------------------------------------------------
+    for (unit_type, label) in [(2usize, "3×3 box"), (0, "row"), (1, "column")] {
         for u in 0..9 {
-            let cells: [usize; 9] = match unit_type {
-                0 => std::array::from_fn(|k| u * 9 + k),
-                1 => std::array::from_fn(|k| k * 9 + u),
-                _ => {
-                    let br = (u / 3) * 3;
-                    let bc = (u % 3) * 3;
-                    std::array::from_fn(|k| (br + k / 3) * 9 + (bc + k % 3))
-                }
-            };
+            let cells = house_cells_list(unit_type, u);
             for i in 0..9 {
                 let ci = cells[i];
-                if current_grid[ci] != 0 || cands[ci].count_ones() != 2 {
+                if current_grid[ci] != 0 || effective_cands[ci].count_ones() != 2 {
                     continue;
                 }
                 for j in (i + 1)..9 {
                     let cj = cells[j];
-                    if current_grid[cj] == 0 && cands[cj] == cands[ci] {
-                        let mask = cands[ci];
-                        let has_elim = cells
-                            .iter()
-                            .any(|&ck| ck != ci && ck != cj && (cands[ck] & mask) != 0);
+                    if current_grid[cj] == 0 && effective_cands[cj] == effective_cands[ci] {
+                        let mask = effective_cands[ci];
+                        let has_elim = cells.iter().any(|&ck| {
+                            ck != ci
+                                && ck != cj
+                                && current_grid[ck] == 0
+                                && (effective_cands[ck] & mask) != 0
+                        });
                         if has_elim {
-                            let d1 = mask.trailing_zeros() + 1;
-                            let d2 = (mask & (mask - 1)).trailing_zeros() + 1;
-                            return TechniqueHint {
-                                technique: "Naked Pair".to_string(),
-                                message: format!(
-                                    "In {} {}, R{}C{} and R{}C{} only allow {{{}, {}}}. Eliminate {} and {} from the rest of {} {}.",
-                                    label,
-                                    u + 1,
-                                    ci / 9 + 1,
-                                    ci % 9 + 1,
-                                    cj / 9 + 1,
-                                    cj % 9 + 1,
-                                    d1,
-                                    d2,
-                                    d1,
-                                    d2,
-                                    label,
-                                    u + 1
+                            let d1 = (mask.trailing_zeros() as u8) + 1;
+                            let d2 = ((mask & (mask - 1)).trailing_zeros() as u8) + 1;
+                            return TechniqueHint::new(
+                                "Naked Pair",
+                                format!(
+                                    "The two highlighted squares only allow {{{}, {}}} in this {}.",
+                                    d1, d2, label
                                 ),
-                                focus_cells: vec![ci, cj],
-                            };
+                                format!(
+                                    "Because the two highlighted cells can only hold {} and {}, those two digits are locked between them. Eliminate {} and {} as candidates from every other square in this highlighted {}.",
+                                    d1, d2, d1, d2, label
+                                ),
+                                vec![ci, cj],
+                                cells.to_vec(),
+                                Vec::new(),
+                                Vec::new(),
+                                false,
+                            );
                         }
                     }
                 }
@@ -984,34 +2171,109 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
         }
     }
 
-    // 7. Fallback: highlight tightest bivalue cell for chaining/bifurcation
+    // -------------------------------------------------------------------------
+    // 13. FALLBACK: TIGHTEST KILLER CAGE COMBINATIONS OR BIVALUE CHAIN CELL
+    // -------------------------------------------------------------------------
+    if is_killer {
+        let best_cage = ch
+            .cages
+            .iter()
+            .enumerate()
+            .filter(|(ci, _)| {
+                let a = &cage_analyses[*ci];
+                a.empties.len() >= 2 && !a.valid_combos.is_empty()
+            })
+            .min_by_key(|(ci, _)| {
+                let a = &cage_analyses[*ci];
+                (a.valid_combos.len(), a.empties.len())
+            });
+
+        if let Some((ci, cage)) = best_cage {
+            let analysis = &cage_analyses[ci];
+            let rem_sum = cage.sum - analysis.placed_sum;
+            let shown: Vec<Vec<u8>> = analysis.valid_combos.iter().take(6).cloned().collect();
+            let summary = shown
+                .iter()
+                .map(|c| format_combo_plus(c))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let filled_in_cage: Vec<usize> = cage
+                .cells
+                .iter()
+                .copied()
+                .filter(|&c| current_grid[c] != 0)
+                .collect();
+            return TechniqueHint::new(
+                "Cage Combinations",
+                format!(
+                    "The highlighted {}-cage only has {} valid digit combinations left—pencil them in.",
+                    cage.sum,
+                    analysis.valid_combos.len()
+                ),
+                format!(
+                    "Only {} combinations can sum to {} in the highlighted {}-cage: {}. Pencil these candidates in and check which digits align inside a shared row, column, or 3×3 box.",
+                    analysis.valid_combos.len(),
+                    rem_sum,
+                    cage.sum,
+                    summary
+                ),
+                analysis.empties.clone(),
+                filled_in_cage,
+                vec![cage.id],
+                shown,
+                false,
+            );
+        }
+    }
+
     let best_cell = (0..81)
-        .filter(|&i| current_grid[i] == 0 && cands[i].count_ones() >= 2)
-        .min_by_key(|&i| cands[i].count_ones());
+        .filter(|&i| current_grid[i] == 0 && effective_cands[i].count_ones() >= 2)
+        .min_by_key(|&i| effective_cands[i].count_ones());
 
     if let Some(cell) = best_cell {
-        let mut digits = Vec::new();
-        for d in 1..=9u8 {
-            if (cands[cell] & (1 << (d - 1))) != 0 {
-                digits.push(d.to_string());
+        let digits = format_mask_digits(effective_cands[cell]);
+        let digits_str = digits
+            .iter()
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        // Highlight bivalue peer cells to help start a chain
+        let r = cell / 9;
+        let c = cell % 9;
+        let br = (r / 3) * 3;
+        let bc = (c / 3) * 3;
+        let mut bivalue_peers = Vec::new();
+        for k in 0..9 {
+            for p in [r * 9 + k, k * 9 + c, (br + k / 3) * 9 + (bc + k % 3)] {
+                if p != cell && current_grid[p] == 0 && effective_cands[p].count_ones() == 2 {
+                    bivalue_peers.push(p);
+                }
             }
         }
-        TechniqueHint {
-            technique: "Advanced Chain".to_string(),
-            message: format!(
-                "No basic singles or pairs left. Start a chain or Skyscraper from R{}C{} (candidates: {}).",
-                cell / 9 + 1,
-                cell % 9 + 1,
-                digits.join(", ")
+        TechniqueHint::new(
+            "Advanced Chain",
+            "No basic singles or pairs remain—start a chain from the highlighted square.",
+            format!(
+                "The highlighted cell only allows {{{}}}. Trace what happens if you test {} versus {} across its peers to spot a contradiction or elimination.",
+                digits_str, digits[0], digits[1]
             ),
-            focus_cells: vec![cell],
-        }
+            vec![cell],
+            bivalue_peers,
+            Vec::new(),
+            Vec::new(),
+            false,
+        )
     } else {
-        TechniqueHint {
-            technique: "Complete".to_string(),
-            message: "All cells are filled—click Unlock to verify.".to_string(),
-            focus_cells: Vec::new(),
-        }
+        TechniqueHint::new(
+            "Complete",
+            "All squares are filled—click Unlock to verify.",
+            "Every square is filled with no rule conflicts. Submit the board to verify and unlock.",
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            false,
+        )
     }
 }
 
@@ -1510,6 +2772,416 @@ mod tests {
             let mut bad = ch.solution.clone();
             bad[40] = if bad[40] == 9 { 1 } else { bad[40] + 1 };
             assert!(!ch.verify_solution(&bad));
+        }
+    }
+
+    fn standard_valid_solution() -> Vec<u8> {
+        vec![
+            5, 3, 4, 6, 7, 8, 9, 1, 2,
+            6, 7, 2, 1, 9, 5, 3, 4, 8,
+            1, 9, 8, 3, 4, 2, 5, 6, 7,
+            8, 5, 9, 7, 6, 1, 4, 2, 3,
+            4, 2, 6, 8, 5, 3, 7, 9, 1,
+            7, 1, 3, 9, 2, 4, 8, 5, 6,
+            9, 6, 1, 5, 3, 7, 2, 8, 4,
+            2, 8, 7, 4, 1, 9, 6, 3, 5,
+            3, 4, 5, 2, 8, 6, 1, 7, 9,
+        ]
+    }
+
+    fn make_killer_challenge(solution: Vec<u8>, groups: Vec<Vec<usize>>) -> PuzzleChallenge {
+        let cages: Vec<KillerCage> = groups
+            .into_iter()
+            .enumerate()
+            .map(|(id, mut cells)| {
+                cells.sort_unstable();
+                let sum: u8 = cells.iter().map(|&c| solution[c]).sum();
+                KillerCage { id, cells, sum }
+            })
+            .collect();
+        PuzzleChallenge {
+            id: "test-killer".to_string(),
+            kind: PuzzleKind::Killer,
+            puzzle: vec![0u8; 81],
+            solution,
+            cages,
+            clue_count: 0,
+            difficulty_score: 850,
+            difficulty_label: "KILLER · 0 CLUES".to_string(),
+        }
+    }
+
+    fn contains_coord_jargon(text: &str) -> bool {
+        let bytes = text.as_bytes();
+        // Check R<digit>C<digit> (case-insensitive)
+        for w in bytes.windows(4) {
+            if w[0].eq_ignore_ascii_case(&b'r')
+                && w[1].is_ascii_digit()
+                && w[2].eq_ignore_ascii_case(&b'c')
+                && w[3].is_ascii_digit()
+            {
+                return true;
+            }
+        }
+        let lower = text.to_ascii_lowercase();
+        for prefix in ["row ", "column ", "box "] {
+            for (idx, _) in lower.match_indices(prefix) {
+                let after = &lower[idx + prefix.len()..];
+                if after.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn assert_no_jargon(hint: &TechniqueHint) {
+        assert!(
+            !contains_coord_jargon(&hint.technique),
+            "Coordinate jargon in technique: {}",
+            hint.technique
+        );
+        assert!(
+            !contains_coord_jargon(&hint.nudge),
+            "Coordinate jargon in nudge: {}",
+            hint.nudge
+        );
+        assert!(
+            !contains_coord_jargon(&hint.walkthrough),
+            "Coordinate jargon in walkthrough: {}",
+            hint.walkthrough
+        );
+        assert!(
+            !contains_coord_jargon(&hint.message),
+            "Coordinate jargon in message: {}",
+            hint.message
+        );
+    }
+
+    #[test]
+    fn test_hint_mistake_detection_sudoku_and_killer() {
+        let sol = standard_valid_solution();
+        // Simple 2-cell/3-cell cages covering all 81 cells
+        let mut groups = Vec::new();
+        for r in 0..9 {
+            groups.push(vec![r * 9, r * 9 + 1]); // size 2: r=0 -> (5,3) sum 8
+            groups.push(vec![r * 9 + 2, r * 9 + 3]); // size 2: r=0 -> (4,6) sum 10
+            groups.push(vec![r * 9 + 4, r * 9 + 5]);
+            groups.push(vec![r * 9 + 6, r * 9 + 7, r * 9 + 8]);
+        }
+        let ch = make_killer_challenge(sol.clone(), groups);
+
+        // 1. Direct row duplicate
+        let mut grid = vec![0u8; 81];
+        grid[0] = 5;
+        grid[8] = 5;
+        let h = compute_technique_hint(&ch, &grid);
+        assert!(h.is_conflict);
+        assert_eq!(h.technique, "Check Conflict");
+        assert!(h.target_cells.contains(&8));
+        assert_no_jargon(&h);
+
+        // 2. Cage sum exceeded (cage 0 is cells [0, 1], sum 8)
+        let mut grid = vec![0u8; 81];
+        grid[0] = 9;
+        let h = compute_technique_hint(&ch, &grid);
+        assert!(h.is_conflict);
+        assert_eq!(h.technique, "Check Conflict");
+        assert_eq!(h.focus_cages, vec![0]);
+        assert!(h.target_cells.contains(&0));
+        assert_no_jargon(&h);
+
+        // 3. Impossible remaining cage sum (cage 0 sum 8, placing 4 requires another 4)
+        let mut grid = vec![0u8; 81];
+        grid[0] = 4;
+        let h = compute_technique_hint(&ch, &grid);
+        assert!(h.is_conflict);
+        assert_eq!(h.technique, "Check Conflict");
+        assert_eq!(h.focus_cages, vec![0]);
+        assert_no_jargon(&h);
+
+        // 4. Locally legal but wrong vs unique solution (cage 0 sum 8 = 5+3, placing 6 fits 6+2=8)
+        let mut grid = vec![0u8; 81];
+        grid[0] = 6;
+        let h = compute_technique_hint(&ch, &grid);
+        assert!(h.is_conflict);
+        assert_eq!(h.technique, "Check Entry");
+        assert_eq!(h.target_cells, vec![0]);
+        assert_no_jargon(&h);
+    }
+
+    #[test]
+    fn test_hint_single_cell_cage() {
+        let sol = standard_valid_solution();
+        // Cell 0 is a 1-cell cage of sum 5; rest grouped cleanly
+        let mut groups = vec![vec![0]];
+        groups.push(vec![1, 2]);
+        groups.push(vec![3, 4, 5]);
+        groups.push(vec![6, 7, 8]);
+        for r in 1..9 {
+            groups.push(vec![r * 9, r * 9 + 1, r * 9 + 2]);
+            groups.push(vec![r * 9 + 3, r * 9 + 4, r * 9 + 5]);
+            groups.push(vec![r * 9 + 6, r * 9 + 7, r * 9 + 8]);
+        }
+        let ch = make_killer_challenge(sol, groups);
+        let grid = vec![0u8; 81];
+        let h = compute_technique_hint(&ch, &grid);
+        assert!(!h.is_conflict);
+        assert_eq!(h.technique, "Single-Cell Cage");
+        assert_eq!(h.target_cells, vec![0]);
+        assert_eq!(h.focus_cages, vec![0]);
+        assert_eq!(h.candidate_combos, vec![vec![5]]);
+        assert_no_jargon(&h);
+    }
+
+    #[test]
+    fn test_hint_cage_completion() {
+        let sol = standard_valid_solution();
+        // Cage 0: cells [0, 1, 2] -> 5 + 3 + 4 = 12
+        let mut groups = Vec::new();
+        for r in 0..9 {
+            groups.push(vec![r * 9, r * 9 + 1, r * 9 + 2]);
+            groups.push(vec![r * 9 + 3, r * 9 + 4, r * 9 + 5]);
+            groups.push(vec![r * 9 + 6, r * 9 + 7, r * 9 + 8]);
+        }
+        let ch = make_killer_challenge(sol, groups);
+        let mut grid = vec![0u8; 81];
+        grid[0] = 5;
+        grid[1] = 3;
+        let h = compute_technique_hint(&ch, &grid);
+        assert!(!h.is_conflict);
+        assert_eq!(h.technique, "Cage Completion");
+        assert_eq!(h.target_cells, vec![2]);
+        assert_eq!(h.context_cells, vec![0, 1]);
+        assert_eq!(h.focus_cages, vec![0]);
+        assert!(h.walkthrough.contains("12 − 8 = 4"), "got: {}", h.walkthrough);
+        assert_no_jargon(&h);
+    }
+
+    #[test]
+    fn test_hint_rule_of_45_innie() {
+        let sol = standard_valid_solution();
+        // Box 0 cells: 0,1,2, 9,10,11, 18,19,20.
+        // Inner cages cover 8 cells: [0,1] (5+3=8), [9,10,11] (6+7+2=15), [18,19,20] (1+9+8=18) -> total 41.
+        // Cell 2 (val 4) crosses into Box 1 as cage [2, 3] (4+6=10).
+        // Make every other box have NO single innie/outie by using 3-cell cages crossing boundaries.
+        let mut groups = vec![
+            vec![0, 1],
+            vec![9, 10, 11],
+            vec![18, 19, 20],
+            vec![2, 3], // crosses Box 0 -> Box 1
+            vec![4, 5, 12],
+            vec![6, 7, 8],
+            vec![13, 14, 21],
+            vec![15, 16, 17],
+            vec![22, 23, 24],
+            vec![25, 26, 35],
+        ];
+        // Fill remaining rows 3..8 cleanly with 3-cell horizontal cages
+        let mut covered = [false; 81];
+        for g in &groups {
+            for &c in g {
+                covered[c] = true;
+            }
+        }
+        let mut rem: Vec<usize> = (0..81).filter(|&i| !covered[i]).collect();
+        while rem.len() >= 3 {
+            let chunk: Vec<usize> = rem.drain(0..3).collect();
+            groups.push(chunk);
+        }
+        if !rem.is_empty() {
+            groups.push(rem);
+        }
+        let ch = make_killer_challenge(sol, groups);
+        let grid = vec![0u8; 81];
+        let h = compute_technique_hint(&ch, &grid);
+        assert!(!h.is_conflict);
+        assert_eq!(h.technique, "Rule of 45 · Innie");
+        assert_eq!(h.target_cells, vec![2]);
+        assert_eq!(h.focus_cages, vec![0, 1, 2]);
+        assert!(h.walkthrough.contains("45 − 41 = 4"), "got: {}", h.walkthrough);
+        assert_no_jargon(&h);
+    }
+
+    #[test]
+    fn test_hint_rule_of_45_outie() {
+        let sol = standard_valid_solution();
+        // Box 0 cells: 0,1,2, 9,10,11, 18,19,20 (sum 45).
+        // Covering cages: [0,1,9] (14), [10,18,19] (17), [11,20] (10), [2, 3] (4+6=10) -> total 51, spills 1 cell (3, val 6)!
+        // Note: Box 0 has 1 innie too if [0,1,9],[10,18,19],[11,20] are inner cages!
+        // To test PURE Outie without triggering Innie first, make TWO cages cross out of Box 0? No, if 1 cell spills out,
+        // the cage containing that cell has >= 2 cells inside Box 0!
+        // e.g. [0,1,9] (14), [10,18,19] (17), [2,11,20,3] (4+2+8+6=20) -> 3 cells inside Box 0 cross out to 1 cell (cell 3)!
+        // Then Box 0 has leftover = [2, 11, 20] (len 3 -> NOT a single innie!), and spill = [3] (len 1 -> PURE single outie = 51 - 45 = 6)!
+        let mut groups = vec![
+            vec![0, 1, 9],
+            vec![10, 18, 19],
+            vec![2, 11, 20, 3], // 3 cells in Box 0, 1 cell (3) in Box 1 -> sum 20; Box 0 total = 51, outie = 6
+        ];
+        // Partition rest of board into 3-cell horizontal cages (none of which create a single innie in any box)
+        let mut covered = [false; 81];
+        for g in &groups {
+            for &c in g {
+                covered[c] = true;
+            }
+        }
+        // Build remaining rows 0..2 so Box 1 and Box 2 each have cages crossing boundaries
+        // (preventing cell 3 from also being a single innie of Box 1).
+        groups.push(vec![4, 12, 13, 21]); // Box 1
+        groups.push(vec![5, 6, 14, 15]);  // crosses Box 1 -> Box 2
+        groups.push(vec![7, 8, 16, 17]);  // Box 2
+        groups.push(vec![22, 23, 24, 25, 26, 33]); // crosses Box 1 -> Box 2 -> Box 5 (or split)
+        // Wait: 22..26 + 33 has 6 cells, let's check distinct digits in standard_valid_solution:
+        // sol[22]=4, sol[23]=2, sol[24]=5, sol[25]=6, sol[26]=7, sol[33]=4 (4 repeats!)
+        // Split cleanly into [22, 23, 24] (4,2,5) and [25, 26, 35] (6,7,3) -> all distinct!
+        groups.pop();
+        groups.push(vec![22, 23, 24]); // crosses Box 1 -> Box 2 (4,2,5)
+        groups.push(vec![25, 26, 35]); // crosses Box 2 -> Box 5 (6,7,3)
+        for g in &groups {
+            for &c in g {
+                covered[c] = true;
+            }
+        }
+        // Rows 3..8: tile 2x9 strips with shifted 3-cell L-shapes (never inside a single row/col/box)
+        for &r0 in &[3usize, 5, 7] {
+            for blk in 0..3 {
+                let c0 = (blk * 3 + 1) % 9;
+                let c1 = (c0 + 1) % 9;
+                let c2 = (c0 + 2) % 9;
+                let l1: Vec<usize> = [r0 * 9 + c0, r0 * 9 + c1, (r0 + 1) * 9 + c0]
+                    .into_iter()
+                    .filter(|&i| !covered[i])
+                    .collect();
+                let l2: Vec<usize> = [r0 * 9 + c2, (r0 + 1) * 9 + c1, (r0 + 1) * 9 + c2]
+                    .into_iter()
+                    .filter(|&i| !covered[i])
+                    .collect();
+                for g in [l1, l2] {
+                    if !g.is_empty() {
+                        for &i in &g {
+                            covered[i] = true;
+                        }
+                        groups.push(g);
+                    }
+                }
+            }
+        }
+        let rem: Vec<usize> = (0..81).filter(|&i| !covered[i]).collect();
+        if !rem.is_empty() {
+            groups.push(rem);
+        }
+
+        let ch = make_killer_challenge(sol, groups);
+        let grid = vec![0u8; 81];
+        let h = compute_technique_hint(&ch, &grid);
+        assert!(!h.is_conflict);
+        assert_eq!(h.technique, "Rule of 45 · Outie");
+        assert_eq!(h.target_cells, vec![3]);
+        assert_eq!(h.focus_cages, vec![0, 1, 2]);
+        assert!(h.walkthrough.contains("51 − 45 = 6"), "got: {}", h.walkthrough);
+        assert_no_jargon(&h);
+    }
+
+    #[test]
+    fn test_hint_unique_cage_sum_candidate_combos() {
+        let sol = standard_valid_solution();
+        // Build a Killer board with NO 1-cell cages, NO Rule of 45 innie/outie, and a 2-cell 17-cage!
+        // In standard_valid_solution: cells 21,22 = (3,4) no; let's find adjacent 8 and 9:
+        // Row 0: cells 5,6 = (8,9) -> sum 17!
+        // Make all cages cross box/row/col boundaries in pairs/triples so no house has a single innie/outie.
+        let mut groups = vec![vec![5, 6]]; // 8 + 9 = 17, crosses Box 1 -> Box 2 (both in Row 0)
+        // To prevent Cage-Locked Digit on Row 0, notice [5,6] is inside Row 0 so 8 & 9 are locked in Row 0!
+        // If we want Unique Cage Sum (not Cage-Locked Digit), put an 8 & 9 cage that spans two rows AND two boxes,
+        // OR verify Unique Cage Sum directly when the 17-cage crosses a box boundary vertically/diagonally?
+        // Actually in standard_valid_solution:
+        // Row 1 col 4 = 9 (idx 13), Row 0 col 5 = 8 (idx 5) -> not orthogonal, or Row 2 col 1 = 9 (idx 19), Row 2 col 2 = 8 (idx 20).
+        // Even simpler: test Cage-Locked Digit on [5, 6] AND test Unique Cage Sum on a cage whose digits are already ruled out elsewhere!
+        // Let's test Unique Cage Sum with a 2-cell 17-cage [5, 6] where all other cells in Row 0 are already filled? No, then it's Cage-Locked? No, if all other cells in Row 0 are filled, victims is empty, so Cage-Locked Digit skips it and Unique Cage Sum fires!
+        groups.clear();
+        // Partition board into 2-cell / 3-cell cages; put [5, 6] (8+9=17) in Row 0, and fill the other 7 cells of Row 0!
+        // Wait: if we fill the other 7 cells of Row 0, then Row 0 only has 2 empty cells [5, 6], no victims for Cage-Locked Digit,
+        // and no single innie/outie!
+        groups.push(vec![5, 6]); // sum 17 = {8, 9}
+        groups.push(vec![0, 1, 2]);
+        groups.push(vec![3, 4]);
+        groups.push(vec![7, 8]);
+        let mut covered = [false; 81];
+        for g in &groups {
+            for &c in g {
+                covered[c] = true;
+            }
+        }
+        // Tile rows 1..8 (4 strips of 2x9) cleanly with shifted 3-cell L-shapes (all 72 cells, 0 leftovers).
+        for &r0 in &[1usize, 3, 5, 7] {
+            for blk in 0..3 {
+                let c0 = (blk * 3 + 1) % 9;
+                let c1 = (c0 + 1) % 9;
+                let c2 = (c0 + 2) % 9;
+                let l1 = vec![r0 * 9 + c0, r0 * 9 + c1, (r0 + 1) * 9 + c0];
+                let l2 = vec![r0 * 9 + c2, (r0 + 1) * 9 + c1, (r0 + 1) * 9 + c2];
+                for g in [l1, l2] {
+                    for &i in &g {
+                        covered[i] = true;
+                    }
+                    groups.push(g);
+                }
+            }
+        }
+        assert!(covered.iter().all(|&b| b));
+        let ch = make_killer_challenge(sol.clone(), groups);
+        let mut grid = vec![0u8; 81];
+        // Fill all of Row 0 except cells 5 and 6 so no single innie/outie/locked-digit fires on Row 0,
+        // and no cage completion fires (cages [3,4,12,13] and [7,8,16,17] still have 2 empties each, [0,1,2] is full).
+        for c in [0usize, 1, 2, 3, 4, 7, 8] {
+            grid[c] = sol[c];
+        }
+        let h = compute_technique_hint(&ch, &grid);
+        assert!(!h.is_conflict);
+        assert_eq!(h.technique, "Unique Cage Sum", "got: {:?}", h);
+        assert_eq!(h.target_cells, vec![5, 6]);
+        assert_eq!(h.focus_cages, vec![0]);
+        assert_eq!(h.candidate_combos, vec![vec![8, 9]]);
+        assert_no_jargon(&h);
+    }
+
+    #[test]
+    fn test_hint_invariant_20_killer_sudokus_no_jargon() {
+        for i in 0..20 {
+            let ch = generate_killer_sudoku();
+            // Test on initial board (0-clue or starting clues)
+            let h0 = compute_technique_hint(&ch, &ch.puzzle);
+            assert!(
+                !h0.target_cells.is_empty(),
+                "Killer #{} initial hint had empty target_cells: {:?}",
+                i,
+                h0
+            );
+            assert!(h0.target_cells.iter().all(|&c| c < 81));
+            assert!(h0.context_cells.iter().all(|&c| c < 81));
+            assert!(!h0.is_conflict);
+            assert!(!h0.nudge.is_empty());
+            assert!(!h0.walkthrough.is_empty());
+            assert_eq!(h0.message, h0.walkthrough);
+            assert_no_jargon(&h0);
+
+            // Also test after placing 10 correct digits from the solution
+            let mut partial = ch.puzzle.clone();
+            for idx in 0..10 {
+                partial[idx] = ch.solution[idx];
+            }
+            let h1 = compute_technique_hint(&ch, &partial);
+            assert!(!h1.target_cells.is_empty());
+            assert!(!h1.is_conflict);
+            assert_no_jargon(&h1);
+        }
+
+        // Also check Classic Sudoku across tiers 1..4
+        for tier_u8 in 1..=4 {
+            let ch = generate_classic_for_tier(DifficultyTier::from_u8(tier_u8));
+            let h = compute_technique_hint(&ch, &ch.puzzle);
+            assert!(!h.target_cells.is_empty());
+            assert!(!h.is_conflict);
+            assert_no_jargon(&h);
         }
     }
 }

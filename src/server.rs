@@ -1159,4 +1159,30 @@ mod tests {
         assert!(!is_passthrough_host("104.244.42.1"));
         assert!(!is_passthrough_host(""));
     }
+
+    #[test]
+    fn test_hint_json_contract_fields() {
+        let ch = crate::sudoku::generate_killer_sudoku();
+        let hint = crate::sudoku::compute_technique_hint(&ch, &ch.puzzle);
+        let val: serde_json::Value = serde_json::to_value(&hint).expect("serialize hint");
+        let obj = val.as_object().expect("hint must be a JSON object");
+        for key in [
+            "technique",
+            "nudge",
+            "walkthrough",
+            "target_cells",
+            "context_cells",
+            "focus_cages",
+            "candidate_combos",
+            "is_conflict",
+            "message",
+        ] {
+            assert!(obj.contains_key(key), "Missing JSON field '{}' in /api/hint response", key);
+        }
+        assert!(obj["target_cells"].is_array());
+        assert!(obj["context_cells"].is_array());
+        assert!(obj["focus_cages"].is_array());
+        assert!(obj["candidate_combos"].is_array());
+        assert!(obj["is_conflict"].is_boolean());
+    }
 }
