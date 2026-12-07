@@ -4,7 +4,7 @@
 
 # Monolith
 
-**A cross-platform, system-wide focus tool for Windows, macOS, and Linux that takes over distracting sites with an adaptive Sudoku. No skip.**
+**A system-wide focus tool (battle-tested on Windows; experimental macOS & Linux builds — PRs welcome) that takes over distracting sites with an adaptive Sudoku. No skip.**
 
 Want 10 minutes on Instagram, X, Reddit, YouTube, or any distracting site you add? Solve a puzzle at your current rank. Want 20 minutes? Beat a **Stretch** puzzle one tier above you to rank up. Want 30 minutes? Solve a 0-clue **Killer Sudoku**. Stuck? Click **Hint** to learn the exact human technique you're missing—never a raw answer dump. Unused minutes bank automatically when you close the tab or click **Pause & bank**, so your effort is never wasted in the background.
 
@@ -34,7 +34,10 @@ irm https://raw.githubusercontent.com/bx0-val/monolith/main/install.ps1 | iex
 ```
 Or download `monolith.exe` from [GitHub Releases](https://github.com/bx0-val/monolith/releases/latest) and double-click it.
 
-### macOS (Apple Silicon & Intel) & Linux (x86_64)
+### macOS (Apple Silicon & Intel) & Linux (x86_64) — Experimental
+> [!NOTE]
+> Monolith is battle-tested on Windows. macOS (`pfctl` + `launchd`) and Linux (`nftables` + `systemd`) builds compile and self-test in CI, but have not been live-tested across every distro/browser setup (e.g. Linux Firefox may need `--no-ca` mode). Bug reports and PRs are very welcome.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bx0-val/monolith/main/install.sh | sudo sh
 ```
