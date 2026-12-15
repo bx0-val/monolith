@@ -347,6 +347,7 @@
   }
 
   .notes span.match-note { color: var(--user-ink); font-weight: 700; }
+  .notes span.focus-note { color: var(--hint-target-ring); font-weight: 700; }
   .notes span.elim-note { color: var(--danger); font-weight: 700; text-decoration: line-through; }
 
   .cage-box {
@@ -472,6 +473,21 @@
     font-size: 12.5px;
     line-height: 1.5;
     color: var(--muted);
+  }
+
+  .hint-steps {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--muted);
+  }
+
+  .hint-steps li {
+    padding-left: 2px;
   }
 
   .hint-combos {
@@ -1470,6 +1486,7 @@
     const targetSet = new Set(activeHint ? activeHint.target_cells : []);
     const elimSet = new Set(activeHint ? activeHint.eliminate_cells : []);
     const elimDigitSet = new Set(activeHint ? activeHint.eliminate_digits : []);
+    const focusDigitSet = new Set(activeHint ? activeHint.focus_digits : []);
     const contextSet = new Set(activeHint ? activeHint.context_cells : []);
     const focusCageSet = new Set(activeHint ? activeHint.focus_cages : []);
     const isHintConflict = Boolean(activeHint && activeHint.is_conflict);
@@ -1531,7 +1548,9 @@
             ? ''
             : (isElim && elimDigitSet.has(d))
               ? 'elim-note'
-              : (selVal === d ? 'match-note' : '');
+              : (isTarget && focusDigitSet.has(d))
+                ? 'focus-note'
+                : (!activeHint && selVal === d ? 'match-note' : '');
           nhtml += `<span class="${m}">${has ? d : ''}</span>`;
         }
         nhtml += '</div>';
@@ -1593,7 +1612,23 @@
     if (activeHint.expanded && hasDetail) {
       detailEl.style.display = 'flex';
       if (hasWalkthrough) {
-        walkEl.textContent = activeHint.walkthrough;
+        const lines = activeHint.walkthrough
+          .split('\n')
+          .map(s => s.trim())
+          .filter(Boolean);
+        walkEl.innerHTML = '';
+        if (lines.length > 1) {
+          const ol = document.createElement('ol');
+          ol.className = 'hint-steps';
+          for (const line of lines) {
+            const li = document.createElement('li');
+            li.textContent = line;
+            ol.appendChild(li);
+          }
+          walkEl.appendChild(ol);
+        } else {
+          walkEl.textContent = lines[0] || '';
+        }
         walkEl.style.display = '';
       } else {
         walkEl.style.display = 'none';
@@ -1656,6 +1691,7 @@
           : (Array.isArray(data.focus_cells) ? data.focus_cells : []);
         const elimCells = Array.isArray(data.eliminate_cells) ? data.eliminate_cells : [];
         const elimDigits = Array.isArray(data.eliminate_digits) ? data.eliminate_digits : [];
+        const focusDigits = Array.isArray(data.focus_digits) ? data.focus_digits : [];
         const contextCells = Array.isArray(data.context_cells) ? data.context_cells : [];
         const focusCages = Array.isArray(data.focus_cages) ? data.focus_cages : [];
         const candidateCombos = Array.isArray(data.candidate_combos)
@@ -1670,6 +1706,7 @@
           target_cells: targetCells,
           eliminate_cells: elimCells,
           eliminate_digits: elimDigits,
+          focus_digits: focusDigits,
           context_cells: contextCells,
           focus_cages: focusCages,
           candidate_combos: candidateCombos,

@@ -48,6 +48,7 @@ pub struct TechniqueHint {
     pub context_cells: Vec<usize>,
     pub eliminate_cells: Vec<usize>,
     pub eliminate_digits: Vec<u8>,
+    pub focus_digits: Vec<u8>,
     pub focus_cages: Vec<usize>,
     pub candidate_combos: Vec<Vec<u8>>,
     pub is_conflict: bool,
@@ -95,6 +96,7 @@ impl TechniqueHint {
             context_cells,
             eliminate_cells: Vec::new(),
             eliminate_digits: Vec::new(),
+            focus_digits: Vec::new(),
             focus_cages,
             candidate_combos,
             is_conflict,
@@ -118,6 +120,14 @@ impl TechniqueHint {
         self.context_cells.retain(|&c| c < 81 && !seen[c]);
         self.eliminate_cells = cells;
         self.eliminate_digits = digits;
+        self
+    }
+
+    fn with_focus_digits(mut self, mut digits: Vec<u8>) -> Self {
+        digits.retain(|&d| (1..=9).contains(&d));
+        digits.sort_unstable();
+        digits.dedup();
+        self.focus_digits = digits;
         self
     }
 }
@@ -1756,11 +1766,11 @@ pub fn compute_technique_hint_with_notes(
                 return TechniqueHint::new(
                     "Single-Cell Cage",
                     format!(
-                        "Look at the highlighted single-cell {}-cage—its sum gives the digit directly.",
-                        cage.sum
+                        "Look at the gold {}-cage—it only has one square, so its digit is {}.",
+                        cage.sum, cage.sum
                     ),
                     format!(
-                        "A 1-cell cage must hold its exact sum. The highlighted cell is alone in a {}-cage, so it must be {}.",
+                        "A 1-cell cage must equal its sum.\nThe gold square is alone in an outlined {}-cage, so it must be {}.",
                         cage.sum, cage.sum
                     ),
                     vec![cell],
@@ -1799,20 +1809,20 @@ pub fn compute_technique_hint_with_notes(
             let rem = cage.sum.saturating_sub(placed_sum);
             let walkthrough = if placed_vals.len() == 1 {
                 format!(
-                    "The highlighted {}-cage already contains {}, leaving one empty square. Subtracting gives {} − {} = {}.",
+                    "The outlined {}-cage already holds {}.\nSubtract from the cage total to fill the gold square: {} − {} = {}.",
                     cage.sum, placed_vals[0], cage.sum, placed_vals[0], rem
                 )
             } else {
                 let expr = format_combo_plus(&placed_vals);
                 format!(
-                    "The placed digits in the highlighted {}-cage add up to {} = {}. The last empty square must be {} − {} = {}.",
+                    "Add the digits already inside the outlined {}-cage: {} = {}.\nSubtract from the cage total to fill the gold square: {} − {} = {}.",
                     cage.sum, expr, placed_sum, cage.sum, placed_sum, rem
                 )
             };
             return TechniqueHint::new(
                 "Cage Completion",
                 format!(
-                    "Only one square is left in the highlighted {}-cage—subtract the placed digits from {}.",
+                    "Only the gold square is empty in the outlined {}-cage—subtract the placed digits from {}.",
                     cage.sum, cage.sum
                 ),
                 walkthrough,
@@ -1978,7 +1988,7 @@ pub fn compute_technique_hint_with_notes(
                         (
                             "Unique Cage Sum",
                             format!(
-                                "The remaining squares in the highlighted {}-cage can only use {}. Digits already in this cell's row, column, or 3×3 box rule out the other options, forcing the highlighted cell to be {}.",
+                                "The remaining squares in the outlined {}-cage can only use {}.\nDigits in this square's row, column, or 3×3 box rule out the other options—leaving {} for the gold square.",
                                 cage.sum, combo_str, forced
                             ),
                         )
@@ -1986,7 +1996,7 @@ pub fn compute_technique_hint_with_notes(
                         (
                             "Filtered Cage Sum",
                             format!(
-                                "Only {} valid combinations remain for the highlighted {}-cage. Because of peers in its row, column, and 3×3 box, the highlighted cell can only be {}.",
+                                "Only {} valid digit combinations remain for the outlined {}-cage.\nDigits in this square's row, column, or 3×3 box rule out every option except {} in the gold square.",
                                 analysis.valid_combos.len(),
                                 cage.sum,
                                 forced
@@ -1996,8 +2006,8 @@ pub fn compute_technique_hint_with_notes(
                     return TechniqueHint::new(
                         technique,
                         format!(
-                            "Check the valid combinations for the highlighted {}-cage—peer digits force the highlighted square to a single value.",
-                            cage.sum
+                            "Check the valid combinations for the outlined {}-cage—only {} fits in the gold square.",
+                            cage.sum, forced
                         ),
                         walkthrough,
                         vec![cell],
@@ -2024,17 +2034,17 @@ pub fn compute_technique_hint_with_notes(
                 let d = (active[i].trailing_zeros() as u8) + 1;
                 let (nudge, walkthrough) = if pass == 0 {
                     (
-                        "Look at the highlighted square—eight of the nine digits already appear in its row, column, or 3×3 box.".to_string(),
+                        "Look at the gold square—eight of the nine digits already appear in its row, column, or 3×3 box.".to_string(),
                         format!(
-                            "Every digit except {} is already placed in the highlighted cell's row, column, or 3×3 box, so only {} can go here.",
+                            "Every digit except {} is already placed in the gold square's row, column, or 3×3 box.\nOnly {} can go in the gold square.",
                             d, d
                         ),
                     )
                 } else {
                     (
-                        "Only one candidate remains in your pencil marks for the highlighted square.".to_string(),
+                        "Only one candidate remains in your pencil marks for the gold square.".to_string(),
                         format!(
-                            "Your eliminations have narrowed the highlighted square down to a single candidate: {}.",
+                            "Your eliminations have narrowed the gold square down to a single candidate.\nPlace {} in the gold square.",
                             d
                         ),
                     )
@@ -2094,11 +2104,11 @@ pub fn compute_technique_hint_with_notes(
                         return TechniqueHint::new(
                             "Hidden Single",
                             format!(
-                                "In this highlighted {}, there is only one square where {} can go.",
+                                "In the tan {}, only the gold square can hold {}.",
                                 label, d
                             ),
                             format!(
-                                "Every other empty square in this highlighted {} is blocked from holding {} by its peers{}. That leaves only the highlighted cell for {}.",
+                                "Every other empty square in the tan {} is blocked from holding {} by its row, column, or 3×3 box{}.\nPlace {} in the gold square.",
                                 label, d, extra_note, d
                             ),
                             vec![pos],
@@ -2158,11 +2168,11 @@ pub fn compute_technique_hint_with_notes(
             return TechniqueHint::new(
                 "Unique Cage Sum",
                 format!(
-                    "The highlighted {}-cage has only one possible digit combination—pencil those candidates in.",
+                    "The outlined {}-cage has only one valid digit combination—pencil those candidates into the gold squares.",
                     cage.sum
                 ),
                 format!(
-                    "There is only one way to make {} with {} distinct digits here: {}. Pencil {} into these highlighted squares—they lock those digits out of any shared row, column, or 3×3 box.",
+                    "There is only one way to total {} using {} distinct digits: {}.\nPencil {} into the gold squares—they lock those digits out of any shared row, column, or 3×3 box.",
                     rem_sum,
                     k,
                     format_combo_plus(combo),
@@ -2232,19 +2242,20 @@ pub fn compute_technique_hint_with_notes(
                         return TechniqueHint::new(
                             "Cage-Locked Digit",
                             format!(
-                                "The highlighted {}-cage must contain {}, which rules {} out of the highlighted square.",
+                                "The outlined {}-cage must contain {}, which rules {} out of the gold square.",
                                 cage.sum, d, d
                             ),
                             format!(
-                                "Every valid combination for the highlighted {}-cage includes {}, locking {} inside that cage within this {}. Removing {} from the highlighted cell leaves only {}.",
-                                cage.sum, d, d, house_label, d, forced
+                                "Every valid combination for the outlined {}-cage includes {}.\nBecause the cage sits inside this tan {}, {} is locked inside the cage and can't go in the gold square—leaving only {}.",
+                                cage.sum, d, house_label, d, forced
                             ),
                             vec![single_victim],
                             context,
                             vec![cage.id],
                             analysis.valid_combos.iter().take(6).cloned().collect(),
                             false,
-                        );
+                        )
+                        .with_focus_digits(vec![forced]);
                     }
 
                     let mut context = house.to_vec();
@@ -2252,12 +2263,12 @@ pub fn compute_technique_hint_with_notes(
                     return TechniqueHint::new(
                         "Cage-Locked Digit",
                         format!(
-                            "The highlighted {}-cage must contain {}—eliminate {} from the marked squares in this {}.",
-                            cage.sum, d, d, house_label
+                            "The outlined {}-cage must contain {}—remove the crossed-out {} from the red squares.",
+                            cage.sum, d, d
                         ),
                         format!(
-                            "Every valid way to complete the highlighted {}-cage requires a {}. Because its empty cells all sit inside this {}, {} cannot appear in any of the marked squares outside the cage.",
-                            cage.sum, d, house_label, d
+                            "Every valid combination for the outlined {}-cage requires {}.\nBecause its empty squares all sit inside this tan {}, {} is locked inside the cage.\nRemove the crossed-out {} from the red squares outside the cage.",
+                            cage.sum, d, house_label, d, d
                         ),
                         analysis.empties.clone(),
                         context,
@@ -2265,7 +2276,8 @@ pub fn compute_technique_hint_with_notes(
                         analysis.valid_combos.iter().take(6).cloned().collect(),
                         false,
                     )
-                    .with_eliminations(victims, vec![d]);
+                    .with_eliminations(victims, vec![d])
+                    .with_focus_digits(vec![d]);
                 }
             }
         }
@@ -2311,12 +2323,12 @@ pub fn compute_technique_hint_with_notes(
                         return TechniqueHint::new(
                             tech,
                             format!(
-                                "In this 3×3 box, {} is locked into the highlighted squares—eliminate {} from the marked cells in this row.",
+                                "Inside this 3×3 box, {} only fits in the gold squares—remove the crossed-out {} from the red squares in that row.",
                                 d, d
                             ),
                             format!(
-                                "Every remaining spot for {} in this highlighted 3×3 box lines up in the same row. That means {} cannot appear in the marked squares along the rest of this row.",
-                                d, d
+                                "Look inside the tan 3×3 box: {} can only go in the gold squares.\nBecause every gold square lines up in the same row, that row's {} must live inside this box.\nRemove the crossed-out {} from the red squares along the rest of that row.",
+                                d, d, d
                             ),
                             positions,
                             context,
@@ -2324,7 +2336,8 @@ pub fn compute_technique_hint_with_notes(
                             Vec::new(),
                             false,
                         )
-                        .with_eliminations(elims, vec![d]);
+                        .with_eliminations(elims, vec![d])
+                        .with_focus_digits(vec![d]);
                     }
                 }
                 if positions.iter().all(|&p| p % 9 == positions[0] % 9) {
@@ -2346,12 +2359,12 @@ pub fn compute_technique_hint_with_notes(
                         return TechniqueHint::new(
                             tech,
                             format!(
-                                "In this 3×3 box, {} is locked into the highlighted squares—eliminate {} from the marked cells in this column.",
+                                "Inside this 3×3 box, {} only fits in the gold squares—remove the crossed-out {} from the red squares in that column.",
                                 d, d
                             ),
                             format!(
-                                "Every remaining spot for {} in this highlighted 3×3 box lines up in the same column. That means {} cannot appear in the marked squares along the rest of this column.",
-                                d, d
+                                "Look inside the tan 3×3 box: {} can only go in the gold squares.\nBecause every gold square lines up in the same column, that column's {} must live inside this box.\nRemove the crossed-out {} from the red squares along the rest of that column.",
+                                d, d, d
                             ),
                             positions,
                             context,
@@ -2359,7 +2372,8 @@ pub fn compute_technique_hint_with_notes(
                             Vec::new(),
                             false,
                         )
-                        .with_eliminations(elims, vec![d]);
+                        .with_eliminations(elims, vec![d])
+                        .with_focus_digits(vec![d]);
                     }
                 }
             }
@@ -2402,12 +2416,12 @@ pub fn compute_technique_hint_with_notes(
                     return TechniqueHint::new(
                         "Box/Line Reduction",
                         format!(
-                            "In this {}, {} can only go inside one 3×3 box—eliminate {} from the marked squares in that box.",
+                            "In this tan {}, {} only fits inside one 3×3 box—remove the crossed-out {} from the red squares in that box.",
                             label, d, d
                         ),
                         format!(
-                            "Every remaining spot for {} in this highlighted {} sits inside the same 3×3 box. That claims {} for those highlighted squares, so eliminate {} from the marked cells elsewhere in the box.",
-                            d, label, d, d
+                            "Look along the tan {}: every remaining spot for {} (the gold squares) sits inside the same 3×3 box.\nSince the {} must place its {} in one of those gold squares, the 3×3 box gets its {} there too.\nRemove the crossed-out {} from the red squares elsewhere in that box.",
+                            label, d, label, d, d, d
                         ),
                         positions,
                         context,
@@ -2415,7 +2429,8 @@ pub fn compute_technique_hint_with_notes(
                         Vec::new(),
                         false,
                     )
-                    .with_eliminations(elims, vec![d]);
+                    .with_eliminations(elims, vec![d])
+                    .with_focus_digits(vec![d]);
                 }
             }
         }
@@ -2452,12 +2467,12 @@ pub fn compute_technique_hint_with_notes(
                             return TechniqueHint::new(
                                 "Naked Pair",
                                 format!(
-                                    "The two highlighted squares only allow {{{}, {}}} in this {}—eliminate them from the marked cells.",
-                                    d1, d2, label
+                                    "The 2 gold squares can only hold {{{}, {}}}—remove the crossed-out {} and {} from the red squares.",
+                                    d1, d2, d1, d2
                                 ),
                                 format!(
-                                    "Because the two highlighted cells can only hold {} and {}, those two digits are locked between them. Eliminate {} and {} as candidates from the marked squares in this highlighted {}.",
-                                    d1, d2, d1, d2, label
+                                    "Both gold squares only allow {} or {}.\nOne must be {} and the other must be {}—using up both digits for this tan {}.\nRemove the crossed-out {} and {} from the red squares in this {}.",
+                                    d1, d2, d1, d2, label, d1, d2, label
                                 ),
                                 vec![ci, cj],
                                 cells.to_vec(),
@@ -2465,7 +2480,8 @@ pub fn compute_technique_hint_with_notes(
                                 Vec::new(),
                                 false,
                             )
-                            .with_eliminations(elims, vec![d1, d2]);
+                            .with_eliminations(elims, vec![d1, d2])
+                            .with_focus_digits(vec![d1, d2]);
                         }
                     }
                 }
@@ -2512,11 +2528,11 @@ pub fn compute_technique_hint_with_notes(
                             return TechniqueHint::new(
                                 "Hidden Pair",
                                 format!(
-                                    "In this {}, {{{}, {}}} can only go in the two highlighted squares—remove all other candidates from them.",
+                                    "In this tan {}, {} and {} only fit in the 2 gold squares—remove the crossed-out extras from them.",
                                     label, d1, d2
                                 ),
                                 format!(
-                                    "Nowhere else in this highlighted {} can hold {} or {}. That locks {{{}, {}}} into those two squares, so eliminate {} from them.",
+                                    "Scan the tan {}: nowhere else can hold {} or {} except these 2 gold squares.\nBecause two digits must fill these two squares, they can ONLY be {} and {}.\nRemove the crossed-out {} from those squares.",
                                     label, d1, d2, d1, d2, extra_str
                                 ),
                                 vec![p1, p2],
@@ -2525,7 +2541,8 @@ pub fn compute_technique_hint_with_notes(
                                 Vec::new(),
                                 false,
                             )
-                            .with_eliminations(elim_cells, elim_digits);
+                            .with_eliminations(elim_cells, elim_digits)
+                            .with_focus_digits(vec![d1 as u8, d2 as u8]);
                         }
                     }
                 }
@@ -2575,12 +2592,12 @@ pub fn compute_technique_hint_with_notes(
                             return TechniqueHint::new(
                                 "Naked Triple",
                                 format!(
-                                    "The three highlighted squares share only {} in this {}—eliminate those digits from the marked cells.",
-                                    d_str, label
+                                    "The 3 gold squares can only hold digits from {}—remove those crossed-out digits from the red squares.",
+                                    d_str
                                 ),
                                 format!(
-                                    "Together, the three highlighted cells only allow digits {}. Since three cells must hold those three digits, eliminate {} from the marked squares in this highlighted {}.",
-                                    d_str, d_str, label
+                                    "Together, the 3 gold squares only contain candidates from {}.\nThree squares sharing only three possible digits locks {} completely inside them.\nRemove the crossed-out {} from the red squares in this tan {}.",
+                                    d_str, d_str, d_str, label
                                 ),
                                 vec![c1, c2, c3],
                                 cells.to_vec(),
@@ -2588,7 +2605,8 @@ pub fn compute_technique_hint_with_notes(
                                 Vec::new(),
                                 false,
                             )
-                            .with_eliminations(elims, digits);
+                            .with_eliminations(elims, digits.clone())
+                            .with_focus_digits(digits);
                         }
                     }
                 }
@@ -2631,17 +2649,15 @@ pub fn compute_technique_hint_with_notes(
                     if !elims.is_empty() {
                         let mut context = house_cells_list(0, ra).to_vec();
                         context.extend_from_slice(&house_cells_list(0, rb));
-                        context.extend_from_slice(&house_cells_list(1, ca));
-                        context.extend_from_slice(&house_cells_list(1, cb));
                         return TechniqueHint::new(
                             "X-Wing",
                             format!(
-                                "In these two rows, {} forms a rectangle on the four highlighted corners—eliminate {} from the marked squares in those columns.",
+                                "In the 2 tan rows, {} only fits in the 4 gold corners—that rules {} out of the red squares.",
                                 d, d
                             ),
                             format!(
-                                "In both highlighted rows, {} can only appear in the same two columns. Whichever diagonal holds {}, those two columns are covered—so eliminate {} from the marked cells in those columns.",
-                                d, d, d
+                                "Look at the top tan row: {} can only go in its 2 gold squares.\nLook at the bottom tan row: {} can only go in the 2 gold squares directly underneath.\nSince two {}s can't share a column, one of those two columns gets the top {} and the other gets the bottom {}.\nThat uses up {} for both columns—remove the crossed-out {} from the red squares.",
+                                d, d, d, d, d, d, d
                             ),
                             vec![ra * 9 + ca, ra * 9 + cb, rb * 9 + ca, rb * 9 + cb],
                             context,
@@ -2649,7 +2665,8 @@ pub fn compute_technique_hint_with_notes(
                             Vec::new(),
                             false,
                         )
-                        .with_eliminations(elims, vec![d]);
+                        .with_eliminations(elims, vec![d])
+                        .with_focus_digits(vec![d]);
                     }
                 }
             }
@@ -2684,17 +2701,15 @@ pub fn compute_technique_hint_with_notes(
                     if !elims.is_empty() {
                         let mut context = house_cells_list(1, ca).to_vec();
                         context.extend_from_slice(&house_cells_list(1, cb));
-                        context.extend_from_slice(&house_cells_list(0, ra));
-                        context.extend_from_slice(&house_cells_list(0, rb));
                         return TechniqueHint::new(
                             "X-Wing",
                             format!(
-                                "In these two columns, {} forms a rectangle on the four highlighted corners—eliminate {} from the marked squares in those rows.",
+                                "In the 2 tan columns, {} only fits in the 4 gold corners—that rules {} out of the red squares.",
                                 d, d
                             ),
                             format!(
-                                "In both highlighted columns, {} can only appear in the same two rows. Whichever diagonal holds {}, those two rows are covered—so eliminate {} from the marked cells in those rows.",
-                                d, d, d
+                                "Look at the left tan column: {} can only go in its 2 gold squares.\nLook at the right tan column: {} can only go in the 2 gold squares directly across.\nSince two {}s can't share a row, one of those two rows gets the left {} and the other gets the right {}.\nThat uses up {} for both rows—remove the crossed-out {} from the red squares.",
+                                d, d, d, d, d, d, d
                             ),
                             vec![ra * 9 + ca, rb * 9 + ca, ra * 9 + cb, rb * 9 + cb],
                             context,
@@ -2702,7 +2717,8 @@ pub fn compute_technique_hint_with_notes(
                             Vec::new(),
                             false,
                         )
-                        .with_eliminations(elims, vec![d]);
+                        .with_eliminations(elims, vec![d])
+                        .with_focus_digits(vec![d]);
                     }
                 }
             }
@@ -2754,12 +2770,12 @@ pub fn compute_technique_hint_with_notes(
                     return TechniqueHint::new(
                         "XY-Wing",
                         format!(
-                            "The three highlighted two-candidate squares force {} into one of the two wings—eliminate {} from the marked cells seeing both wings.",
+                            "The 3 gold squares form a trap: whichever digit goes in the hinge, one of the other two must be {}—ruling {} out of the red squares.",
                             z, z
                         ),
                         format!(
-                            "The pivot square holds {{{}, {}}}. If it is {}, one wing must be {}; if it is {}, the other wing must be {}. Either way, any square seeing both wings cannot be {}.",
-                            pd[0], pd[1], pd[0], z, pd[1], z, z
+                            "One gold square (the hinge) only allows {{{}, {}}} and sees the other two gold squares.\nIf the hinge is {}, one wing is forced to be {}.\nIf the hinge is {}, the other wing is forced to be {}.\nEither way, one of the two wings is {}—remove the crossed-out {} from any red square that sees both wings.",
+                            pd[0], pd[1], pd[0], z, pd[1], z, z, z
                         ),
                         vec![pivot, w1, w2],
                         Vec::new(),
@@ -2767,7 +2783,8 @@ pub fn compute_technique_hint_with_notes(
                         Vec::new(),
                         false,
                     )
-                    .with_eliminations(elims, vec![z]);
+                    .with_eliminations(elims, vec![z])
+                    .with_focus_digits(vec![pd[0], pd[1], z]);
                 }
             }
         }
@@ -2828,15 +2845,14 @@ pub fn compute_technique_hint_with_notes(
                     if !elims.is_empty() {
                         let mut context = house_cells_list(0, ra).to_vec();
                         context.extend_from_slice(&house_cells_list(0, rb));
-                        context.extend_from_slice(&house_cells_list(1, c_shared));
                         return TechniqueHint::new(
                             "Skyscraper",
                             format!(
-                                "In these two rows, {} shares one aligned column—so one of the two unaligned tips must be {}. Eliminate {} from the marked squares seeing both tips.",
+                                "In the 2 tan rows, {} only fits in the 4 gold squares—forcing at least one offset corner to be {} and ruling {} out of the red squares.",
                                 d, d, d
                             ),
                             format!(
-                                "Each highlighted row has only two spots for {}, and two of them share the same column. Both aligned spots cannot be {}, so at least one of the two offset corners must be {}—ruling {} out of any marked square that sees both.",
+                                "Each tan row has only 2 spots left for {} (the gold squares).\nTwo of those gold squares sit in the same column, so they can't both be {}.\nThat guarantees at least one of the other two (offset) gold squares must be {}.\nEvery red square sees both offset gold squares, so remove the crossed-out {}.",
                                 d, d, d, d
                             ),
                             vec![tip_a, tip_b, base_a, base_b],
@@ -2845,7 +2861,8 @@ pub fn compute_technique_hint_with_notes(
                             Vec::new(),
                             false,
                         )
-                        .with_eliminations(elims, vec![d]);
+                        .with_eliminations(elims, vec![d])
+                        .with_focus_digits(vec![d]);
                     }
                 }
             }
@@ -2900,15 +2917,14 @@ pub fn compute_technique_hint_with_notes(
                     if !elims.is_empty() {
                         let mut context = house_cells_list(1, ca).to_vec();
                         context.extend_from_slice(&house_cells_list(1, cb));
-                        context.extend_from_slice(&house_cells_list(0, r_shared));
                         return TechniqueHint::new(
                             "Skyscraper",
                             format!(
-                                "In these two columns, {} shares one aligned row—so one of the two unaligned tips must be {}. Eliminate {} from the marked squares seeing both tips.",
+                                "In the 2 tan columns, {} only fits in the 4 gold squares—forcing at least one offset corner to be {} and ruling {} out of the red squares.",
                                 d, d, d
                             ),
                             format!(
-                                "Each highlighted column has only two spots for {}, and two of them share the same row. Both aligned spots cannot be {}, so at least one of the two offset corners must be {}—ruling {} out of any marked square that sees both.",
+                                "Each tan column has only 2 spots left for {} (the gold squares).\nTwo of those gold squares sit in the same row, so they can't both be {}.\nThat guarantees at least one of the other two (offset) gold squares must be {}.\nEvery red square sees both offset gold squares, so remove the crossed-out {}.",
                                 d, d, d, d
                             ),
                             vec![tip_a, tip_b, base_a, base_b],
@@ -2917,7 +2933,8 @@ pub fn compute_technique_hint_with_notes(
                             Vec::new(),
                             false,
                         )
-                        .with_eliminations(elims, vec![d]);
+                        .with_eliminations(elims, vec![d])
+                        .with_focus_digits(vec![d]);
                     }
                 }
             }
@@ -2990,11 +3007,11 @@ pub fn compute_technique_hint_with_notes(
                             return TechniqueHint::new(
                                 "2-String Kite",
                                 format!(
-                                    "A row and column each have two spots for {}, linked inside the highlighted 3×3 box—eliminate {} from the marked cell seeing both outer ends.",
+                                    "The tan row and tan column each have only 2 spots for {}—forcing {} into one outer gold square and out of the red squares.",
                                     d, d
                                 ),
                                 format!(
-                                    "Because the two inner spots for {} sit in the same 3×3 box, they cannot both be {}. That forces at least one of the two outer highlighted endpoints to be {}—eliminating {} from the marked square that sees both.",
+                                    "In the tan row, {} must go in one of its 2 gold squares. Same for the tan column.\nThe two inner gold squares share the same 3×3 box, so they can't both be {}.\nThat guarantees at least one of the two outer gold squares is {}.\nEach red square sees both outer gold squares, so remove the crossed-out {}.",
                                     d, d, d, d
                                 ),
                                 vec![end1, end2, p1, p2],
@@ -3003,7 +3020,8 @@ pub fn compute_technique_hint_with_notes(
                                 Vec::new(),
                                 false,
                             )
-                            .with_eliminations(elims, vec![d]);
+                            .with_eliminations(elims, vec![d])
+                            .with_focus_digits(vec![d]);
                         }
                     }
                 }
@@ -3023,12 +3041,12 @@ pub fn compute_technique_hint_with_notes(
                     return TechniqueHint::new(
                         "Forcing Chain",
                         format!(
-                            "Look at the highlighted two-candidate square—placing {} there leads to a chain contradiction.",
-                            d
+                            "In the gold square, placing {} leads to a dead end—remove the crossed-out {} and place {}.",
+                            d, d, forced
                         ),
                         format!(
-                            "If you test {} in the highlighted square and follow the forced singles across its peers, you hit an impossible board. That rules out {} and forces {}.",
-                            d, d, forced
+                            "The gold square only allows {} or {}.\nIf you try {} here and follow the forced single moves it triggers, you hit an impossible board.\nThat proves {} can't go here—remove the crossed-out {} and place {}.",
+                            d, forced, d, d, d, forced
                         ),
                         vec![cell],
                         peer_cells_filled(cell, current_grid),
@@ -3036,7 +3054,8 @@ pub fn compute_technique_hint_with_notes(
                         Vec::new(),
                         false,
                     )
-                    .with_eliminations(vec![cell], vec![d]);
+                    .with_eliminations(vec![cell], vec![d])
+                    .with_focus_digits(vec![forced]);
                 }
             }
         }

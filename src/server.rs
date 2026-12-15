@@ -1332,6 +1332,7 @@ mod tests {
             "context_cells",
             "eliminate_cells",
             "eliminate_digits",
+            "focus_digits",
             "focus_cages",
             "candidate_combos",
             "is_conflict",
@@ -1343,6 +1344,7 @@ mod tests {
         assert!(obj["context_cells"].is_array());
         assert!(obj["eliminate_cells"].is_array());
         assert!(obj["eliminate_digits"].is_array());
+        assert!(obj["focus_digits"].is_array());
         assert!(obj["focus_cages"].is_array());
         assert!(obj["candidate_combos"].is_array());
         assert!(obj["is_conflict"].is_boolean());
