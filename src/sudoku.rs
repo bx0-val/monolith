@@ -46,6 +46,8 @@ pub struct TechniqueHint {
     pub walkthrough: String,
     pub target_cells: Vec<usize>,
     pub context_cells: Vec<usize>,
+    pub eliminate_cells: Vec<usize>,
+    pub eliminate_digits: Vec<u8>,
     pub focus_cages: Vec<usize>,
     pub candidate_combos: Vec<Vec<u8>>,
     pub is_conflict: bool,
@@ -91,11 +93,32 @@ impl TechniqueHint {
             walkthrough,
             target_cells,
             context_cells,
+            eliminate_cells: Vec::new(),
+            eliminate_digits: Vec::new(),
             focus_cages,
             candidate_combos,
             is_conflict,
             message,
         }
+    }
+
+    fn with_eliminations(mut self, mut cells: Vec<usize>, mut digits: Vec<u8>) -> Self {
+        let mut seen = [false; 81];
+        cells.retain(|&c| {
+            if c < 81 && !seen[c] {
+                seen[c] = true;
+                true
+            } else {
+                false
+            }
+        });
+        digits.retain(|&d| (1..=9).contains(&d));
+        digits.sort_unstable();
+        digits.dedup();
+        self.context_cells.retain(|&c| c < 81 && !seen[c]);
+        self.eliminate_cells = cells;
+        self.eliminate_digits = digits;
+        self
     }
 }
 
@@ -1329,9 +1352,138 @@ fn check_rule_of_45_outie(
     None
 }
 
+fn cells_see_each_other(a: usize, b: usize) -> bool {
+    if a == b {
+        return false;
+    }
+    let ra = a / 9;
+    let ca = a % 9;
+    let rb = b / 9;
+    let cb = b % 9;
+    ra == rb || ca == cb || box_of(ra, ca) == box_of(rb, cb)
+}
+
+fn format_digits_list(digits: &[u8]) -> String {
+    let inner = digits
+        .iter()
+        .map(|d| d.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{{{}}}", inner)
+}
+
+/// Fast 1-step singles propagation check: returns true if assuming `grid[cell] = digit`
+/// reaches an immediate contradiction via naked/hidden singles propagation.
+fn assumption_contradicts(
+    base_grid: &[u8],
+    base_cands: &[u16; 81],
+    assume_cell: usize,
+    assume_digit: u8,
+) -> bool {
+    let mut g = [0u8; 81];
+    g.copy_from_slice(base_grid);
+    let mut cands = *base_cands;
+
+    let place = |g: &mut [u8; 81], cands: &mut [u16; 81], idx: usize, d: u8| -> bool {
+        let bit = 1u16 << (d - 1);
+        if g[idx] != 0 {
+            return g[idx] == d;
+        }
+        if (cands[idx] & bit) == 0 {
+            return false;
+        }
+        g[idx] = d;
+        cands[idx] = 0;
+        let r = idx / 9;
+        let c = idx % 9;
+        let br = (r / 3) * 3;
+        let bc = (c / 3) * 3;
+        for k in 0..9 {
+            for p in [r * 9 + k, k * 9 + c, (br + k / 3) * 9 + (bc + k % 3)] {
+                if p != idx && g[p] == 0 {
+                    cands[p] &= !bit;
+                    if cands[p] == 0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    };
+
+    if !place(&mut g, &mut cands, assume_cell, assume_digit) {
+        return true;
+    }
+
+    for _ in 0..81 {
+        let mut progress = false;
+        for i in 0..81 {
+            if g[i] == 0 {
+                if cands[i] == 0 {
+                    return true;
+                }
+                if cands[i].count_ones() == 1 {
+                    let d = (cands[i].trailing_zeros() as u8) + 1;
+                    if !place(&mut g, &mut cands, i, d) {
+                        return true;
+                    }
+                    progress = true;
+                }
+            }
+        }
+        for unit_type in 0..3 {
+            for u in 0..9 {
+                let cells = house_cells_list(unit_type, u);
+                let mut placed_mask = 0u16;
+                for &cell in &cells {
+                    if g[cell] != 0 {
+                        placed_mask |= 1u16 << (g[cell] - 1);
+                    }
+                }
+                for d in 1..=9u8 {
+                    let bit = 1u16 << (d - 1);
+                    if (placed_mask & bit) != 0 {
+                        continue;
+                    }
+                    let mut count = 0;
+                    let mut pos = 0;
+                    for &cell in &cells {
+                        if g[cell] == 0 && (cands[cell] & bit) != 0 {
+                            count += 1;
+                            pos = cell;
+                        }
+                    }
+                    if count == 0 {
+                        return true;
+                    }
+                    if count == 1 {
+                        if !place(&mut g, &mut cands, pos, d) {
+                            return true;
+                        }
+                        progress = true;
+                    }
+                }
+            }
+        }
+        if !progress {
+            break;
+        }
+    }
+    false
+}
+
 /// Pure human-logic Technique Hint Coach: inspects the user's current board, highlights the exact
 /// cells/cages visually (zero R#C# / Row X, Column Y jargon), and teaches real Killer & Classic logic.
+#[allow(dead_code)]
 pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> TechniqueHint {
+    compute_technique_hint_with_notes(ch, current_grid, &[])
+}
+
+pub fn compute_technique_hint_with_notes(
+    ch: &PuzzleChallenge,
+    current_grid: &[u8],
+    user_notes: &[u16],
+) -> TechniqueHint {
     if current_grid.len() != 81 {
         return TechniqueHint::new(
             "Board",
@@ -1535,6 +1687,42 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
             Vec::new(),
             true,
         );
+    }
+
+    // 1d. Missing true candidate in user's pencil marks (prevents chasing phantom contradictions)
+    let has_user_notes =
+        user_notes.len() == 81 && user_notes.iter().any(|&m| ((m >> 1) & 0x1FF) != 0);
+    if has_user_notes {
+        for i in 0..81 {
+            if current_grid[i] != 0 {
+                continue;
+            }
+            let um = (user_notes[i] >> 1) & 0x1FF;
+            if um == 0 {
+                continue;
+            }
+            let true_d = ch.solution[i];
+            if (1..=9).contains(&true_d) {
+                let true_bit = 1u16 << (true_d - 1);
+                if (um & true_bit) == 0 {
+                    let (context, focus_cages) = if let Some(ci) = cell_to_cage[i] {
+                        (ch.cages[ci].cells.clone(), vec![ch.cages[ci].id])
+                    } else {
+                        (peer_cells_filled(i, current_grid), Vec::new())
+                    };
+                    return TechniqueHint::new(
+                        "Check Pencil Marks",
+                        "Your pencil marks in the highlighted square are missing a valid candidate.",
+                        "One of the digits you ruled out of the highlighted square is actually needed for the solution. Re-check its row, column, and 3×3 box and restore the missing pencil mark.",
+                        vec![i],
+                        context,
+                        focus_cages,
+                        Vec::new(),
+                        true,
+                    );
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1743,6 +1931,20 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
             }
         }
     }
+    // Respect valid user pencil-mark eliminations so we never repeat eliminations the user already did.
+    if has_user_notes {
+        for i in 0..81 {
+            if current_grid[i] == 0 {
+                let um = (user_notes[i] >> 1) & 0x1FF;
+                if um != 0 {
+                    let narrowed = effective_cands[i] & um;
+                    if narrowed != 0 {
+                        effective_cands[i] = narrowed;
+                    }
+                }
+            }
+        }
+    }
 
     // -------------------------------------------------------------------------
     // 6. CAGE-CONSTRAINED NAKED SINGLE (cage sum + peers force a specific cell to 1 digit)
@@ -1810,32 +2012,52 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
     }
 
     // -------------------------------------------------------------------------
-    // 7. CLASSIC NAKED SINGLE
+    // 7. CLASSIC NAKED SINGLE (pure peers first, then narrowed by user notes)
     // -------------------------------------------------------------------------
-    for i in 0..81 {
-        if current_grid[i] == 0 && cands[i].count_ones() == 1 {
-            let d = (cands[i].trailing_zeros() as u8) + 1;
-            return TechniqueHint::new(
-                "Naked Single",
-                "Look at the highlighted square—eight of the nine digits already appear in its row, column, or 3×3 box.",
-                format!(
-                    "Every digit except {} is already placed in the highlighted cell's row, column, or 3×3 box, so only {} can go here.",
-                    d, d
-                ),
-                vec![i],
-                peer_cells_filled(i, current_grid),
-                Vec::new(),
-                Vec::new(),
-                false,
-            );
+    for pass in 0..2 {
+        if pass == 1 && !has_user_notes {
+            break;
+        }
+        let active = if pass == 0 { &cands } else { &effective_cands };
+        for i in 0..81 {
+            if current_grid[i] == 0 && active[i].count_ones() == 1 {
+                let d = (active[i].trailing_zeros() as u8) + 1;
+                let (nudge, walkthrough) = if pass == 0 {
+                    (
+                        "Look at the highlighted square—eight of the nine digits already appear in its row, column, or 3×3 box.".to_string(),
+                        format!(
+                            "Every digit except {} is already placed in the highlighted cell's row, column, or 3×3 box, so only {} can go here.",
+                            d, d
+                        ),
+                    )
+                } else {
+                    (
+                        "Only one candidate remains in your pencil marks for the highlighted square.".to_string(),
+                        format!(
+                            "Your eliminations have narrowed the highlighted square down to a single candidate: {}.",
+                            d
+                        ),
+                    )
+                };
+                return TechniqueHint::new(
+                    "Naked Single",
+                    nudge,
+                    walkthrough,
+                    vec![i],
+                    peer_cells_filled(i, current_grid),
+                    Vec::new(),
+                    Vec::new(),
+                    false,
+                );
+            }
         }
     }
 
     // -------------------------------------------------------------------------
-    // 8. HIDDEN SINGLE (first pure Sudoku, then cage-constrained for Killer)
+    // 8. HIDDEN SINGLE (first pure Sudoku, then cage/note-constrained)
     // -------------------------------------------------------------------------
     for pass in 0..2 {
-        if pass == 1 && !is_killer {
+        if pass == 1 && !is_killer && !has_user_notes {
             break;
         }
         let active_cands = if pass == 0 { &cands } else { &effective_cands };
@@ -1901,7 +2123,24 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
             .enumerate()
             .filter(|(ci, _)| {
                 let a = &cage_analyses[*ci];
-                a.empties.len() >= 2 && a.valid_combos.len() == 1
+                if a.empties.len() < 2 || a.valid_combos.len() != 1 {
+                    return false;
+                }
+                if has_user_notes {
+                    let mut cmask = 0u16;
+                    for &d in &a.valid_combos[0] {
+                        cmask |= 1u16 << (d - 1);
+                    }
+                    // Skip if user already penciled this exact combo into all empty cells of the cage
+                    let already_noted = a.empties.iter().all(|&c| {
+                        let um = (user_notes[c] >> 1) & 0x1FF;
+                        um != 0 && (um & !cmask) == 0
+                    });
+                    if already_noted {
+                        return false;
+                    }
+                }
+                true
             })
             .min_by_key(|(ci, cg)| (cage_analyses[*ci].empties.len(), cg.sum));
 
@@ -2013,19 +2252,20 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
                     return TechniqueHint::new(
                         "Cage-Locked Digit",
                         format!(
-                            "The highlighted {}-cage must contain {}—eliminate {} from the highlighted squares in this {}.",
+                            "The highlighted {}-cage must contain {}—eliminate {} from the marked squares in this {}.",
                             cage.sum, d, d, house_label
                         ),
                         format!(
-                            "Every valid way to complete the highlighted {}-cage requires a {}. Because its empty cells all sit inside this {}, {} cannot appear in any of the highlighted squares outside the cage.",
+                            "Every valid way to complete the highlighted {}-cage requires a {}. Because its empty cells all sit inside this {}, {} cannot appear in any of the marked squares outside the cage.",
                             cage.sum, d, house_label, d
                         ),
-                        victims,
+                        analysis.empties.clone(),
                         context,
                         vec![cage.id],
                         analysis.valid_combos.iter().take(6).cloned().collect(),
                         false,
-                    );
+                    )
+                    .with_eliminations(victims, vec![d]);
                 }
             }
         }
@@ -2071,11 +2311,11 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
                         return TechniqueHint::new(
                             tech,
                             format!(
-                                "In this 3×3 box, {} is locked into the highlighted squares—eliminate {} from the rest of this row.",
+                                "In this 3×3 box, {} is locked into the highlighted squares—eliminate {} from the marked cells in this row.",
                                 d, d
                             ),
                             format!(
-                                "Every remaining spot for {} in this highlighted 3×3 box lines up in the same row. That means {} cannot appear anywhere else along this highlighted row.",
+                                "Every remaining spot for {} in this highlighted 3×3 box lines up in the same row. That means {} cannot appear in the marked squares along the rest of this row.",
                                 d, d
                             ),
                             positions,
@@ -2083,7 +2323,8 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
                             Vec::new(),
                             Vec::new(),
                             false,
-                        );
+                        )
+                        .with_eliminations(elims, vec![d]);
                     }
                 }
                 if positions.iter().all(|&p| p % 9 == positions[0] % 9) {
@@ -2105,11 +2346,11 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
                         return TechniqueHint::new(
                             tech,
                             format!(
-                                "In this 3×3 box, {} is locked into the highlighted squares—eliminate {} from the rest of this column.",
+                                "In this 3×3 box, {} is locked into the highlighted squares—eliminate {} from the marked cells in this column.",
                                 d, d
                             ),
                             format!(
-                                "Every remaining spot for {} in this highlighted 3×3 box lines up in the same column. That means {} cannot appear anywhere else along this highlighted column.",
+                                "Every remaining spot for {} in this highlighted 3×3 box lines up in the same column. That means {} cannot appear in the marked squares along the rest of this column.",
                                 d, d
                             ),
                             positions,
@@ -2117,8 +2358,64 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
                             Vec::new(),
                             Vec::new(),
                             false,
-                        );
+                        )
+                        .with_eliminations(elims, vec![d]);
                     }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 11b. BOX/LINE REDUCTION (CLAIMING: Row/Col -> Box)
+    // -------------------------------------------------------------------------
+    for (unit_type, label) in [(0usize, "row"), (1, "column")] {
+        for u in 0..9 {
+            let line_cells = house_cells_list(unit_type, u);
+            for d in 1..=9u8 {
+                let bit = 1u16 << (d - 1);
+                let positions: Vec<usize> = line_cells
+                    .iter()
+                    .copied()
+                    .filter(|&idx| current_grid[idx] == 0 && (effective_cands[idx] & bit) != 0)
+                    .collect();
+                if !(2..=3).contains(&positions.len()) {
+                    continue;
+                }
+                let b0 = box_of(positions[0] / 9, positions[0] % 9);
+                if !positions.iter().all(|&p| box_of(p / 9, p % 9) == b0) {
+                    continue;
+                }
+                let box_cells = house_cells_list(2, b0);
+                let elims: Vec<usize> = box_cells
+                    .iter()
+                    .copied()
+                    .filter(|&idx| {
+                        current_grid[idx] == 0
+                            && !positions.contains(&idx)
+                            && (effective_cands[idx] & bit) != 0
+                    })
+                    .collect();
+                if !elims.is_empty() {
+                    let mut context = line_cells.to_vec();
+                    context.extend_from_slice(&box_cells);
+                    return TechniqueHint::new(
+                        "Box/Line Reduction",
+                        format!(
+                            "In this {}, {} can only go inside one 3×3 box—eliminate {} from the marked squares in that box.",
+                            label, d, d
+                        ),
+                        format!(
+                            "Every remaining spot for {} in this highlighted {} sits inside the same 3×3 box. That claims {} for those highlighted squares, so eliminate {} from the marked cells elsewhere in the box.",
+                            d, label, d, d
+                        ),
+                        positions,
+                        context,
+                        Vec::new(),
+                        Vec::new(),
+                        false,
+                    )
+                    .with_eliminations(elims, vec![d]);
                 }
             }
         }
@@ -2139,23 +2436,27 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
                     let cj = cells[j];
                     if current_grid[cj] == 0 && effective_cands[cj] == effective_cands[ci] {
                         let mask = effective_cands[ci];
-                        let has_elim = cells.iter().any(|&ck| {
-                            ck != ci
-                                && ck != cj
-                                && current_grid[ck] == 0
-                                && (effective_cands[ck] & mask) != 0
-                        });
-                        if has_elim {
+                        let elims: Vec<usize> = cells
+                            .iter()
+                            .copied()
+                            .filter(|&ck| {
+                                ck != ci
+                                    && ck != cj
+                                    && current_grid[ck] == 0
+                                    && (effective_cands[ck] & mask) != 0
+                            })
+                            .collect();
+                        if !elims.is_empty() {
                             let d1 = (mask.trailing_zeros() as u8) + 1;
                             let d2 = ((mask & (mask - 1)).trailing_zeros() as u8) + 1;
                             return TechniqueHint::new(
                                 "Naked Pair",
                                 format!(
-                                    "The two highlighted squares only allow {{{}, {}}} in this {}.",
+                                    "The two highlighted squares only allow {{{}, {}}} in this {}—eliminate them from the marked cells.",
                                     d1, d2, label
                                 ),
                                 format!(
-                                    "Because the two highlighted cells can only hold {} and {}, those two digits are locked between them. Eliminate {} and {} as candidates from every other square in this highlighted {}.",
+                                    "Because the two highlighted cells can only hold {} and {}, those two digits are locked between them. Eliminate {} and {} as candidates from the marked squares in this highlighted {}.",
                                     d1, d2, d1, d2, label
                                 ),
                                 vec![ci, cj],
@@ -2163,9 +2464,579 @@ pub fn compute_technique_hint(ch: &PuzzleChallenge, current_grid: &[u8]) -> Tech
                                 Vec::new(),
                                 Vec::new(),
                                 false,
-                            );
+                            )
+                            .with_eliminations(elims, vec![d1, d2]);
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 12b. HIDDEN PAIR
+    // -------------------------------------------------------------------------
+    for (unit_type, label) in [(2usize, "3×3 box"), (0, "row"), (1, "column")] {
+        for u in 0..9 {
+            let cells = house_cells_list(unit_type, u);
+            let mut dpos: [Vec<usize>; 10] = Default::default();
+            for d in 1..=9usize {
+                let bit = 1u16 << (d - 1);
+                for &cell in &cells {
+                    if current_grid[cell] == 0 && (effective_cands[cell] & bit) != 0 {
+                        dpos[d].push(cell);
+                    }
+                }
+            }
+            for d1 in 1..=9usize {
+                if dpos[d1].len() != 2 {
+                    continue;
+                }
+                for d2 in (d1 + 1)..=9usize {
+                    if dpos[d2] == dpos[d1] {
+                        let p1 = dpos[d1][0];
+                        let p2 = dpos[d1][1];
+                        let keep_mask = (1u16 << (d1 - 1)) | (1u16 << (d2 - 1));
+                        let extra1 = effective_cands[p1] & !keep_mask;
+                        let extra2 = effective_cands[p2] & !keep_mask;
+                        if extra1 != 0 || extra2 != 0 {
+                            let mut elim_cells = Vec::new();
+                            if extra1 != 0 {
+                                elim_cells.push(p1);
+                            }
+                            if extra2 != 0 {
+                                elim_cells.push(p2);
+                            }
+                            let elim_digits = format_mask_digits(extra1 | extra2);
+                            let extra_str = format_digits_list(&elim_digits);
+                            return TechniqueHint::new(
+                                "Hidden Pair",
+                                format!(
+                                    "In this {}, {{{}, {}}} can only go in the two highlighted squares—remove all other candidates from them.",
+                                    label, d1, d2
+                                ),
+                                format!(
+                                    "Nowhere else in this highlighted {} can hold {} or {}. That locks {{{}, {}}} into those two squares, so eliminate {} from them.",
+                                    label, d1, d2, d1, d2, extra_str
+                                ),
+                                vec![p1, p2],
+                                cells.to_vec(),
+                                Vec::new(),
+                                Vec::new(),
+                                false,
+                            )
+                            .with_eliminations(elim_cells, elim_digits);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 12c. NAKED TRIPLE
+    // -------------------------------------------------------------------------
+    for (unit_type, label) in [(2usize, "3×3 box"), (0, "row"), (1, "column")] {
+        for u in 0..9 {
+            let cells = house_cells_list(unit_type, u);
+            let eligible: Vec<usize> = cells
+                .iter()
+                .copied()
+                .filter(|&c| {
+                    let cnt = effective_cands[c].count_ones();
+                    current_grid[c] == 0 && (2..=3).contains(&cnt)
+                })
+                .collect();
+            if eligible.len() < 3 {
+                continue;
+            }
+            for i in 0..eligible.len() {
+                for j in (i + 1)..eligible.len() {
+                    for k in (j + 1)..eligible.len() {
+                        let (c1, c2, c3) = (eligible[i], eligible[j], eligible[k]);
+                        let union = effective_cands[c1] | effective_cands[c2] | effective_cands[c3];
+                        if union.count_ones() != 3 {
+                            continue;
+                        }
+                        let elims: Vec<usize> = cells
+                            .iter()
+                            .copied()
+                            .filter(|&ck| {
+                                ck != c1
+                                    && ck != c2
+                                    && ck != c3
+                                    && current_grid[ck] == 0
+                                    && (effective_cands[ck] & union) != 0
+                            })
+                            .collect();
+                        if !elims.is_empty() {
+                            let digits = format_mask_digits(union);
+                            let d_str = format_digits_list(&digits);
+                            return TechniqueHint::new(
+                                "Naked Triple",
+                                format!(
+                                    "The three highlighted squares share only {} in this {}—eliminate those digits from the marked cells.",
+                                    d_str, label
+                                ),
+                                format!(
+                                    "Together, the three highlighted cells only allow digits {}. Since three cells must hold those three digits, eliminate {} from the marked squares in this highlighted {}.",
+                                    d_str, d_str, label
+                                ),
+                                vec![c1, c2, c3],
+                                cells.to_vec(),
+                                Vec::new(),
+                                Vec::new(),
+                                false,
+                            )
+                            .with_eliminations(elims, digits);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 12d. X-WING (Rows & Columns)
+    // -------------------------------------------------------------------------
+    for d in 1..=9u8 {
+        let bit = 1u16 << (d - 1);
+        // Row-based X-Wing
+        let r2: Vec<(usize, [usize; 2])> = (0..9)
+            .filter_map(|r| {
+                let cols: Vec<usize> = (0..9)
+                    .filter(|&c| {
+                        current_grid[r * 9 + c] == 0 && (effective_cands[r * 9 + c] & bit) != 0
+                    })
+                    .collect();
+                if cols.len() == 2 {
+                    Some((r, [cols[0], cols[1]]))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for i in 0..r2.len() {
+            for j in (i + 1)..r2.len() {
+                if r2[i].1 == r2[j].1 {
+                    let (ra, [ca, cb]) = r2[i];
+                    let rb = r2[j].0;
+                    let elims: Vec<usize> = (0..9)
+                        .filter(|&r| r != ra && r != rb)
+                        .flat_map(|r| [r * 9 + ca, r * 9 + cb])
+                        .filter(|&idx| {
+                            current_grid[idx] == 0 && (effective_cands[idx] & bit) != 0
+                        })
+                        .collect();
+                    if !elims.is_empty() {
+                        let mut context = house_cells_list(0, ra).to_vec();
+                        context.extend_from_slice(&house_cells_list(0, rb));
+                        context.extend_from_slice(&house_cells_list(1, ca));
+                        context.extend_from_slice(&house_cells_list(1, cb));
+                        return TechniqueHint::new(
+                            "X-Wing",
+                            format!(
+                                "In these two rows, {} forms a rectangle on the four highlighted corners—eliminate {} from the marked squares in those columns.",
+                                d, d
+                            ),
+                            format!(
+                                "In both highlighted rows, {} can only appear in the same two columns. Whichever diagonal holds {}, those two columns are covered—so eliminate {} from the marked cells in those columns.",
+                                d, d, d
+                            ),
+                            vec![ra * 9 + ca, ra * 9 + cb, rb * 9 + ca, rb * 9 + cb],
+                            context,
+                            Vec::new(),
+                            Vec::new(),
+                            false,
+                        )
+                        .with_eliminations(elims, vec![d]);
+                    }
+                }
+            }
+        }
+        // Column-based X-Wing
+        let c2: Vec<(usize, [usize; 2])> = (0..9)
+            .filter_map(|c| {
+                let rows: Vec<usize> = (0..9)
+                    .filter(|&r| {
+                        current_grid[r * 9 + c] == 0 && (effective_cands[r * 9 + c] & bit) != 0
+                    })
+                    .collect();
+                if rows.len() == 2 {
+                    Some((c, [rows[0], rows[1]]))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for i in 0..c2.len() {
+            for j in (i + 1)..c2.len() {
+                if c2[i].1 == c2[j].1 {
+                    let (ca, [ra, rb]) = c2[i];
+                    let cb = c2[j].0;
+                    let elims: Vec<usize> = (0..9)
+                        .filter(|&c| c != ca && c != cb)
+                        .flat_map(|c| [ra * 9 + c, rb * 9 + c])
+                        .filter(|&idx| {
+                            current_grid[idx] == 0 && (effective_cands[idx] & bit) != 0
+                        })
+                        .collect();
+                    if !elims.is_empty() {
+                        let mut context = house_cells_list(1, ca).to_vec();
+                        context.extend_from_slice(&house_cells_list(1, cb));
+                        context.extend_from_slice(&house_cells_list(0, ra));
+                        context.extend_from_slice(&house_cells_list(0, rb));
+                        return TechniqueHint::new(
+                            "X-Wing",
+                            format!(
+                                "In these two columns, {} forms a rectangle on the four highlighted corners—eliminate {} from the marked squares in those rows.",
+                                d, d
+                            ),
+                            format!(
+                                "In both highlighted columns, {} can only appear in the same two rows. Whichever diagonal holds {}, those two rows are covered—so eliminate {} from the marked cells in those rows.",
+                                d, d, d
+                            ),
+                            vec![ra * 9 + ca, rb * 9 + ca, ra * 9 + cb, rb * 9 + cb],
+                            context,
+                            Vec::new(),
+                            Vec::new(),
+                            false,
+                        )
+                        .with_eliminations(elims, vec![d]);
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 12e. XY-WING (Y-WING)
+    // -------------------------------------------------------------------------
+    let bivals: Vec<usize> = (0..81)
+        .filter(|&i| current_grid[i] == 0 && effective_cands[i].count_ones() == 2)
+        .collect();
+    for &pivot in &bivals {
+        let pmask = effective_cands[pivot];
+        let wings: Vec<usize> = bivals
+            .iter()
+            .copied()
+            .filter(|&w| {
+                cells_see_each_other(pivot, w) && (effective_cands[w] & pmask).count_ones() == 1
+            })
+            .collect();
+        for i in 0..wings.len() {
+            for j in (i + 1)..wings.len() {
+                let w1 = wings[i];
+                let w2 = wings[j];
+                let m1 = effective_cands[w1];
+                let m2 = effective_cands[w2];
+                if m1 == m2 || (m1 & pmask) == (m2 & pmask) {
+                    continue;
+                }
+                let shared_z = (m1 & !pmask) & (m2 & !pmask);
+                if shared_z.count_ones() != 1 {
+                    continue;
+                }
+                let z = (shared_z.trailing_zeros() as u8) + 1;
+                let elims: Vec<usize> = (0..81)
+                    .filter(|&x| {
+                        x != pivot
+                            && x != w1
+                            && x != w2
+                            && current_grid[x] == 0
+                            && (effective_cands[x] & shared_z) != 0
+                            && cells_see_each_other(x, w1)
+                            && cells_see_each_other(x, w2)
+                    })
+                    .collect();
+                if !elims.is_empty() {
+                    let pd = format_mask_digits(pmask);
+                    return TechniqueHint::new(
+                        "XY-Wing",
+                        format!(
+                            "The three highlighted two-candidate squares force {} into one of the two wings—eliminate {} from the marked cells seeing both wings.",
+                            z, z
+                        ),
+                        format!(
+                            "The pivot square holds {{{}, {}}}. If it is {}, one wing must be {}; if it is {}, the other wing must be {}. Either way, any square seeing both wings cannot be {}.",
+                            pd[0], pd[1], pd[0], z, pd[1], z, z
+                        ),
+                        vec![pivot, w1, w2],
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        false,
+                    )
+                    .with_eliminations(elims, vec![z]);
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 12f. SKYSCRAPER (Rows & Columns)
+    // -------------------------------------------------------------------------
+    for d in 1..=9u8 {
+        let bit = 1u16 << (d - 1);
+        // Row-based Skyscraper
+        let r2: Vec<(usize, [usize; 2])> = (0..9)
+            .filter_map(|r| {
+                let cols: Vec<usize> = (0..9)
+                    .filter(|&c| {
+                        current_grid[r * 9 + c] == 0 && (effective_cands[r * 9 + c] & bit) != 0
+                    })
+                    .collect();
+                if cols.len() == 2 {
+                    Some((r, [cols[0], cols[1]]))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for i in 0..r2.len() {
+            for j in (i + 1)..r2.len() {
+                let (ra, [ca0, ca1]) = r2[i];
+                let (rb, [cb0, cb1]) = r2[j];
+                let shared = if ca0 == cb0 && ca1 != cb1 {
+                    Some((ca0, ca1, cb1))
+                } else if ca0 == cb1 && ca1 != cb0 {
+                    Some((ca0, ca1, cb0))
+                } else if ca1 == cb0 && ca0 != cb1 {
+                    Some((ca1, ca0, cb1))
+                } else if ca1 == cb1 && ca0 != cb0 {
+                    Some((ca1, ca0, cb0))
+                } else {
+                    None
+                };
+                if let Some((c_shared, c_tip_a, c_tip_b)) = shared {
+                    let base_a = ra * 9 + c_shared;
+                    let base_b = rb * 9 + c_shared;
+                    let tip_a = ra * 9 + c_tip_a;
+                    let tip_b = rb * 9 + c_tip_b;
+                    let elims: Vec<usize> = (0..81)
+                        .filter(|&x| {
+                            x != tip_a
+                                && x != tip_b
+                                && x != base_a
+                                && x != base_b
+                                && current_grid[x] == 0
+                                && (effective_cands[x] & bit) != 0
+                                && cells_see_each_other(x, tip_a)
+                                && cells_see_each_other(x, tip_b)
+                        })
+                        .collect();
+                    if !elims.is_empty() {
+                        let mut context = house_cells_list(0, ra).to_vec();
+                        context.extend_from_slice(&house_cells_list(0, rb));
+                        context.extend_from_slice(&house_cells_list(1, c_shared));
+                        return TechniqueHint::new(
+                            "Skyscraper",
+                            format!(
+                                "In these two rows, {} shares one aligned column—so one of the two unaligned tips must be {}. Eliminate {} from the marked squares seeing both tips.",
+                                d, d, d
+                            ),
+                            format!(
+                                "Each highlighted row has only two spots for {}, and two of them share the same column. Both aligned spots cannot be {}, so at least one of the two offset corners must be {}—ruling {} out of any marked square that sees both.",
+                                d, d, d, d
+                            ),
+                            vec![tip_a, tip_b, base_a, base_b],
+                            context,
+                            Vec::new(),
+                            Vec::new(),
+                            false,
+                        )
+                        .with_eliminations(elims, vec![d]);
+                    }
+                }
+            }
+        }
+        // Column-based Skyscraper
+        let c2: Vec<(usize, [usize; 2])> = (0..9)
+            .filter_map(|c| {
+                let rows: Vec<usize> = (0..9)
+                    .filter(|&r| {
+                        current_grid[r * 9 + c] == 0 && (effective_cands[r * 9 + c] & bit) != 0
+                    })
+                    .collect();
+                if rows.len() == 2 {
+                    Some((c, [rows[0], rows[1]]))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for i in 0..c2.len() {
+            for j in (i + 1)..c2.len() {
+                let (ca, [ra0, ra1]) = c2[i];
+                let (cb, [rb0, rb1]) = c2[j];
+                let shared = if ra0 == rb0 && ra1 != rb1 {
+                    Some((ra0, ra1, rb1))
+                } else if ra0 == rb1 && ra1 != rb0 {
+                    Some((ra0, ra1, rb0))
+                } else if ra1 == rb0 && ra0 != rb1 {
+                    Some((ra1, ra0, rb1))
+                } else if ra1 == rb1 && ra0 != rb0 {
+                    Some((ra1, ra0, rb0))
+                } else {
+                    None
+                };
+                if let Some((r_shared, r_tip_a, r_tip_b)) = shared {
+                    let base_a = r_shared * 9 + ca;
+                    let base_b = r_shared * 9 + cb;
+                    let tip_a = r_tip_a * 9 + ca;
+                    let tip_b = r_tip_b * 9 + cb;
+                    let elims: Vec<usize> = (0..81)
+                        .filter(|&x| {
+                            x != tip_a
+                                && x != tip_b
+                                && x != base_a
+                                && x != base_b
+                                && current_grid[x] == 0
+                                && (effective_cands[x] & bit) != 0
+                                && cells_see_each_other(x, tip_a)
+                                && cells_see_each_other(x, tip_b)
+                        })
+                        .collect();
+                    if !elims.is_empty() {
+                        let mut context = house_cells_list(1, ca).to_vec();
+                        context.extend_from_slice(&house_cells_list(1, cb));
+                        context.extend_from_slice(&house_cells_list(0, r_shared));
+                        return TechniqueHint::new(
+                            "Skyscraper",
+                            format!(
+                                "In these two columns, {} shares one aligned row—so one of the two unaligned tips must be {}. Eliminate {} from the marked squares seeing both tips.",
+                                d, d, d
+                            ),
+                            format!(
+                                "Each highlighted column has only two spots for {}, and two of them share the same row. Both aligned spots cannot be {}, so at least one of the two offset corners must be {}—ruling {} out of any marked square that sees both.",
+                                d, d, d, d
+                            ),
+                            vec![tip_a, tip_b, base_a, base_b],
+                            context,
+                            Vec::new(),
+                            Vec::new(),
+                            false,
+                        )
+                        .with_eliminations(elims, vec![d]);
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 12g. 2-STRING KITE
+    // -------------------------------------------------------------------------
+    for d in 1..=9u8 {
+        let bit = 1u16 << (d - 1);
+        let r2: Vec<(usize, [usize; 2])> = (0..9)
+            .filter_map(|r| {
+                let cols: Vec<usize> = (0..9)
+                    .filter(|&c| {
+                        current_grid[r * 9 + c] == 0 && (effective_cands[r * 9 + c] & bit) != 0
+                    })
+                    .collect();
+                if cols.len() == 2 {
+                    Some((r, [cols[0], cols[1]]))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let c2: Vec<(usize, [usize; 2])> = (0..9)
+            .filter_map(|c| {
+                let rows: Vec<usize> = (0..9)
+                    .filter(|&r| {
+                        current_grid[r * 9 + c] == 0 && (effective_cands[r * 9 + c] & bit) != 0
+                    })
+                    .collect();
+                if rows.len() == 2 {
+                    Some((c, [rows[0], rows[1]]))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for &(r, [rc0, rc1]) in &r2 {
+            for &(c, [cr0, cr1]) in &c2 {
+                for &(r_in, r_out) in &[(rc0, rc1), (rc1, rc0)] {
+                    for &(c_in, c_out) in &[(cr0, cr1), (cr1, cr0)] {
+                        let p1 = r * 9 + r_in;
+                        let p2 = c_in * 9 + c;
+                        if p1 == p2 || box_of(r, r_in) != box_of(c_in, c) {
+                            continue;
+                        }
+                        let end1 = r * 9 + r_out;
+                        let end2 = c_out * 9 + c;
+                        if end1 == end2 {
+                            continue;
+                        }
+                        let elims: Vec<usize> = (0..81)
+                            .filter(|&x| {
+                                x != p1
+                                    && x != p2
+                                    && x != end1
+                                    && x != end2
+                                    && current_grid[x] == 0
+                                    && (effective_cands[x] & bit) != 0
+                                    && cells_see_each_other(x, end1)
+                                    && cells_see_each_other(x, end2)
+                            })
+                            .collect();
+                        if !elims.is_empty() {
+                            let mut context = house_cells_list(0, r).to_vec();
+                            context.extend_from_slice(&house_cells_list(1, c));
+                            context.extend_from_slice(&house_cells_list(2, box_of(r, r_in)));
+                            return TechniqueHint::new(
+                                "2-String Kite",
+                                format!(
+                                    "A row and column each have two spots for {}, linked inside the highlighted 3×3 box—eliminate {} from the marked cell seeing both outer ends.",
+                                    d, d
+                                ),
+                                format!(
+                                    "Because the two inner spots for {} sit in the same 3×3 box, they cannot both be {}. That forces at least one of the two outer highlighted endpoints to be {}—eliminating {} from the marked square that sees both.",
+                                    d, d, d, d
+                                ),
+                                vec![end1, end2, p1, p2],
+                                context,
+                                Vec::new(),
+                                Vec::new(),
+                                false,
+                            )
+                            .with_eliminations(elims, vec![d]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 12h. FORCING CHAIN ELIMINATION (concrete 1-step contradiction check on bivalue cells)
+    // -------------------------------------------------------------------------
+    if !is_killer {
+        for &cell in &bivals {
+            for d in format_mask_digits(effective_cands[cell]) {
+                if assumption_contradicts(current_grid, &effective_cands, cell, d) {
+                    let other_mask = effective_cands[cell] & !(1u16 << (d - 1));
+                    let forced = (other_mask.trailing_zeros() as u8) + 1;
+                    return TechniqueHint::new(
+                        "Forcing Chain",
+                        format!(
+                            "Look at the highlighted two-candidate square—placing {} there leads to a chain contradiction.",
+                            d
+                        ),
+                        format!(
+                            "If you test {} in the highlighted square and follow the forced singles across its peers, you hit an impossible board. That rules out {} and forces {}.",
+                            d, d, forced
+                        ),
+                        vec![cell],
+                        peer_cells_filled(cell, current_grid),
+                        Vec::new(),
+                        Vec::new(),
+                        false,
+                    )
+                    .with_eliminations(vec![cell], vec![d]);
                 }
             }
         }
@@ -3183,5 +4054,168 @@ mod tests {
             assert!(!h.is_conflict);
             assert_no_jargon(&h);
         }
+    }
+
+    #[test]
+    fn test_hint_respects_user_notes_and_advances_screenshot_board() {
+        let grid: Vec<u8> = vec![
+            0, 5, 0, 0, 7, 0, 4, 0, 1,
+            0, 0, 0, 5, 0, 0, 2, 7, 6,
+            0, 7, 0, 0, 0, 0, 0, 8, 5,
+            0, 3, 9, 7, 0, 0, 0, 0, 0,
+            7, 0, 4, 0, 0, 2, 0, 0, 9,
+            0, 6, 5, 0, 1, 9, 7, 0, 0,
+            0, 0, 0, 0, 0, 3, 0, 5, 7,
+            3, 0, 7, 9, 0, 0, 0, 4, 2,
+            5, 0, 0, 0, 4, 7, 1, 0, 3,
+        ];
+
+        fn solve_one(g: &mut [u8; 81]) -> bool {
+            let mut best = None::<(usize, u16, u32)>;
+            for i in 0..81 {
+                if g[i] != 0 {
+                    continue;
+                }
+                let r = i / 9;
+                let c = i % 9;
+                let br = (r / 3) * 3;
+                let bc = (c / 3) * 3;
+                let mut mask = 0x1FFu16;
+                for k in 0..9 {
+                    for p in [r * 9 + k, k * 9 + c, (br + k / 3) * 9 + (bc + k % 3)] {
+                        if g[p] != 0 {
+                            mask &= !(1u16 << (g[p] - 1));
+                        }
+                    }
+                }
+                let cnt = mask.count_ones();
+                if cnt == 0 {
+                    return false;
+                }
+                if best.is_none_or(|(_, _, b_cnt)| cnt < b_cnt) {
+                    best = Some((i, mask, cnt));
+                    if cnt == 1 {
+                        break;
+                    }
+                }
+            }
+            let Some((cell, mask, _)) = best else {
+                return true;
+            };
+            for d in 1..=9u8 {
+                if (mask & (1u16 << (d - 1))) != 0 {
+                    g[cell] = d;
+                    if solve_one(g) {
+                        return true;
+                    }
+                    g[cell] = 0;
+                }
+            }
+            false
+        }
+
+        let mut sol_arr = [0u8; 81];
+        sol_arr.copy_from_slice(&grid);
+        assert!(solve_one(&mut sol_arr));
+
+        let ch = PuzzleChallenge {
+            id: "screenshot-classic".to_string(),
+            kind: PuzzleKind::ClassicDiabolical,
+            puzzle: grid.clone(),
+            solution: sol_arr.to_vec(),
+            cages: Vec::new(),
+            clue_count: grid.iter().filter(|&&v| v != 0).count(),
+            difficulty_score: 700,
+            difficulty_label: "Tier IV · Diabolical".to_string(),
+        };
+
+        // Build full raw candidate notes encoded as `1 << d` (matching ui.html),
+        // then apply the user's already-completed eliminations from the screenshot.
+        let mut notes = vec![0u16; 81];
+        for i in 0..81 {
+            if grid[i] != 0 {
+                continue;
+            }
+            let r = i / 9;
+            let c = i % 9;
+            let br = (r / 3) * 3;
+            let bc = (c / 3) * 3;
+            let mut m = 0u16;
+            for d in 1..=9u8 {
+                let mut seen = false;
+                for k in 0..9 {
+                    if grid[r * 9 + k] == d
+                        || grid[k * 9 + c] == d
+                        || grid[(br + k / 3) * 9 + (bc + k % 3)] == d
+                    {
+                        seen = true;
+                        break;
+                    }
+                }
+                if !seen {
+                    m |= 1u16 << d;
+                }
+            }
+            notes[i] = m;
+        }
+        // User's completed eliminations:
+        // 1. Pointing 2 in Box 4 -> Col 1 (R1C1=0, R3C1=18, R7C1=54)
+        notes[0] &= !(1u16 << 2);
+        notes[18] &= !(1u16 << 2);
+        notes[54] &= !(1u16 << 2);
+        // 2. Pointing 8 in Box 9 -> Col 7 (R4C7=33, R5C7=42)
+        notes[33] &= !(1u16 << 8);
+        notes[42] &= !(1u16 << 8);
+        // 3. Claiming 2 in Col 2 -> Box 7 (R7C3=56, R9C3=74)
+        notes[56] &= !(1u16 << 2);
+        notes[74] &= !(1u16 << 2);
+        // 4. Naked Pair {1,8} in Col 2 (R2C2=10, R7C2=55, R9C2=73)
+        for idx in [10usize, 55, 73] {
+            notes[idx] &= !((1u16 << 1) | (1u16 << 8));
+        }
+
+        // Hint #1 must NOT repeat Pointing Pair for 2; it must find Hidden Pair {1,2} in Row 4 (R4C1=27, R4C8=34)
+        let h1 = compute_technique_hint_with_notes(&ch, &grid, &notes);
+        assert_eq!(h1.technique, "Hidden Pair", "got {:?}", h1);
+        assert!(h1.target_cells.contains(&27) && h1.target_cells.contains(&34));
+        assert!(h1.eliminate_cells.contains(&27) && h1.eliminate_cells.contains(&34));
+        assert_eq!(h1.eliminate_digits, vec![6, 8]);
+        assert_no_jargon(&h1);
+
+        // Apply Hidden Pair elimination
+        notes[27] &= !(1u16 << 8);
+        notes[34] &= !(1u16 << 6);
+
+        // Hint #2 must find Naked Triple {1,6,8} in Box 7 eliminating from R7C1 (54)
+        let h2 = compute_technique_hint_with_notes(&ch, &grid, &notes);
+        assert_eq!(h2.technique, "Naked Triple", "got {:?}", h2);
+        assert_eq!(h2.eliminate_cells, vec![54]);
+        assert_eq!(h2.eliminate_digits, vec![1, 6, 8]);
+        assert_no_jargon(&h2);
+
+        // Apply Naked Triple + Pointing 6 eliminations
+        notes[54] &= !((1u16 << 1) | (1u16 << 6) | (1u16 << 8));
+        notes[2] &= !(1u16 << 6);
+        notes[20] &= !(1u16 << 6);
+
+        // Hint #3 must advance to Skyscraper / 2-String Kite on 9
+        let h3 = compute_technique_hint_with_notes(&ch, &grid, &notes);
+        assert!(
+            h3.technique == "Skyscraper" || h3.technique == "2-String Kite",
+            "expected Skyscraper or 2-String Kite, got {:?}",
+            h3
+        );
+        assert!(!h3.eliminate_cells.is_empty());
+        assert_eq!(h3.eliminate_digits, vec![9]);
+        assert_no_jargon(&h3);
+
+        // If user accidentally erased the true solution candidate from R7C1, Check Pencil Marks fires
+        let true_d = ch.solution[54];
+        notes[54] &= !(1u16 << true_d);
+        let h_err = compute_technique_hint_with_notes(&ch, &grid, &notes);
+        assert_eq!(h_err.technique, "Check Pencil Marks");
+        assert!(h_err.is_conflict);
+        assert_eq!(h_err.target_cells, vec![54]);
+        assert_no_jargon(&h_err);
     }
 }

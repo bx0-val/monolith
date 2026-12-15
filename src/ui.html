@@ -30,6 +30,8 @@
     --hint-target-bg: #EDD6A3;
     --hint-target-ring: #9E6A14;
     --hint-conflict-bg: #FADCD9;
+    --hint-elim-bg: #FBE6E4;
+    --hint-elim-ring: #C22A22;
     --hint-cage-line: #9E6A14;
     --hint-cage-sum: #7A4F0A;
     --hint-chip-bg: #F6F3EC;
@@ -61,6 +63,8 @@
     --hint-target-bg: #3A2F1B;
     --hint-target-ring: #E3AE4F;
     --hint-conflict-bg: #351F1E;
+    --hint-elim-bg: #351E1D;
+    --hint-elim-ring: #E06B64;
     --hint-cage-line: #E3AE4F;
     --hint-cage-sum: #F0C46B;
     --hint-chip-bg: #1F1F1C;
@@ -300,6 +304,24 @@
     box-shadow: inset 0 0 0 2px var(--danger), inset 0 0 0 3.5px var(--ink);
     z-index: 5;
   }
+  .cell.hint-eliminate {
+    background: var(--hint-elim-bg);
+    box-shadow: inset 0 0 0 2px var(--hint-elim-ring);
+    z-index: 4;
+  }
+  .cell.hint-eliminate.selected {
+    box-shadow: inset 0 0 0 2px var(--hint-elim-ring), inset 0 0 0 3.5px var(--ink);
+    z-index: 5;
+  }
+  .cell.hint-target.hint-eliminate {
+    background: var(--hint-target-bg);
+    box-shadow: inset 0 0 0 2px var(--hint-elim-ring);
+    z-index: 5;
+  }
+  .cell.hint-target.hint-eliminate.selected {
+    box-shadow: inset 0 0 0 2px var(--hint-elim-ring), inset 0 0 0 3.5px var(--ink);
+    z-index: 6;
+  }
   .cell.conflict { background: var(--danger-bg); }
   .cell.given .val { color: var(--ink); font-weight: 500; }
   .cell.user .val { color: var(--user-ink); font-weight: 500; }
@@ -325,6 +347,7 @@
   }
 
   .notes span.match-note { color: var(--user-ink); font-weight: 700; }
+  .notes span.elim-note { color: var(--danger); font-weight: 700; text-decoration: line-through; }
 
   .cage-box {
     position: absolute;
@@ -362,6 +385,8 @@
   .cell.hint-context .cage-sum { background: var(--hint-context); }
   .cell.hint-target .cage-sum { background: var(--hint-target-bg); }
   .cell.hint-target.hint-conflict .cage-sum { background: var(--hint-conflict-bg); }
+  .cell.hint-eliminate .cage-sum { background: var(--hint-elim-bg); }
+  .cell.hint-target.hint-eliminate .cage-sum { background: var(--hint-target-bg); }
 
   .cell.hint-cage .cage-box.top    { border-top: 1.5px solid var(--hint-cage-line); }
   .cell.hint-cage .cage-box.bottom { border-bottom: 1.5px solid var(--hint-cage-line); }
@@ -1305,6 +1330,23 @@
     if (notesMode || forceNote) {
       if (b.values[selectedIdx] !== 0) b.values[selectedIdx] = 0;
       b.notes[selectedIdx] ^= (1 << d);
+      if (activeHint) {
+        if (activeHint.is_conflict && activeHint.target_cells.includes(selectedIdx)) {
+          activeHint = null;
+          renderHintCard();
+        } else if (
+          activeHint.eliminate_cells.length > 0 &&
+          activeHint.eliminate_cells.includes(selectedIdx)
+        ) {
+          const allCleared = activeHint.eliminate_cells.every((idx) =>
+            activeHint.eliminate_digits.every((ed) => (b.notes[idx] & (1 << ed)) === 0)
+          );
+          if (allCleared) {
+            activeHint = null;
+            renderHintCard();
+          }
+        }
+      }
     } else {
       if (activeHint && activeHint.target_cells.includes(selectedIdx)) {
         activeHint = null;
@@ -1426,6 +1468,8 @@
     const selVal = b.values[selectedIdx];
 
     const targetSet = new Set(activeHint ? activeHint.target_cells : []);
+    const elimSet = new Set(activeHint ? activeHint.eliminate_cells : []);
+    const elimDigitSet = new Set(activeHint ? activeHint.eliminate_digits : []);
     const contextSet = new Set(activeHint ? activeHint.context_cells : []);
     const focusCageSet = new Set(activeHint ? activeHint.focus_cages : []);
     const isHintConflict = Boolean(activeHint && activeHint.is_conflict);
@@ -1439,7 +1483,8 @@
       const v = b.values[i];
 
       const isTarget = targetSet.has(i);
-      const isContext = !isTarget && contextSet.has(i);
+      const isElim = elimSet.has(i);
+      const isContext = !isTarget && !isElim && contextSet.has(i);
       const isFocusCage = cellCage[i] !== -1 && focusCageSet.has(cellCage[i]);
 
       const classes = ['cell', isGiven ? 'given' : 'user'];
@@ -1447,9 +1492,13 @@
       if (isTarget) {
         classes.push('hint-target');
         if (isHintConflict) classes.push('hint-conflict');
-      } else if (isContext) {
+      }
+      if (isElim) {
+        classes.push('hint-eliminate');
+      }
+      if (isContext) {
         classes.push('hint-context');
-      } else if (i !== selectedIdx) {
+      } else if (!activeHint && !isTarget && !isElim && i !== selectedIdx) {
         if (selVal && v === selVal) classes.push('same-val');
         else if (r === selR || c === selC || box === selBox) classes.push('peer');
       }
@@ -1478,7 +1527,11 @@
         let nhtml = '<div class="notes">';
         for (let d = 1; d <= 9; d++) {
           const has = (b.notes[i] & (1 << d)) !== 0;
-          const m = has && selVal === d ? 'match-note' : '';
+          const m = !has
+            ? ''
+            : (isElim && elimDigitSet.has(d))
+              ? 'elim-note'
+              : (selVal === d ? 'match-note' : '');
           nhtml += `<span class="${m}">${has ? d : ''}</span>`;
         }
         nhtml += '</div>';
@@ -1580,7 +1633,7 @@
     const ch = activeChallenge();
     if (!ch) return;
     const b = getBoardState(ch);
-    const boardHash = b.values.join('');
+    const boardHash = `${b.values.join('')}|${b.notes.join(',')}`;
 
     // Pressing Hint again while the nudge is shown expands the full math walkthrough
     if (activeHint && !activeHint.expanded && activeHint.boardHash === boardHash) {
@@ -1592,7 +1645,7 @@
       const res = await fetch('/api/hint', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target: currentView, grid: b.values })
+        body: JSON.stringify({ target: currentView, grid: b.values, notes: b.notes })
       });
       const data = await res.json();
       const nudge = data.nudge || data.message || '';
@@ -1601,6 +1654,8 @@
         const targetCells = Array.isArray(data.target_cells)
           ? data.target_cells
           : (Array.isArray(data.focus_cells) ? data.focus_cells : []);
+        const elimCells = Array.isArray(data.eliminate_cells) ? data.eliminate_cells : [];
+        const elimDigits = Array.isArray(data.eliminate_digits) ? data.eliminate_digits : [];
         const contextCells = Array.isArray(data.context_cells) ? data.context_cells : [];
         const focusCages = Array.isArray(data.focus_cages) ? data.focus_cages : [];
         const candidateCombos = Array.isArray(data.candidate_combos)
@@ -1613,6 +1668,8 @@
           nudge: nudge || walkthrough,
           walkthrough,
           target_cells: targetCells,
+          eliminate_cells: elimCells,
+          eliminate_digits: elimDigits,
           context_cells: contextCells,
           focus_cages: focusCages,
           candidate_combos: candidateCombos,
@@ -1620,7 +1677,9 @@
           expanded: isConflict,
           boardHash
         };
-        if (targetCells.length > 0) {
+        if (elimCells.length > 0 && !targetCells.includes(elimCells[0])) {
+          selectedIdx = elimCells[0];
+        } else if (targetCells.length > 0) {
           selectedIdx = targetCells[0];
         }
         setFeedback('', '');

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::blocker::EnforcementReport;
 use crate::sudoku::{
-    compute_technique_hint, generate_classic_for_tier, generate_killer_sudoku, DifficultyTier,
-    PublicChallenge, PuzzleChallenge, TechniqueHint,
+    compute_technique_hint_with_notes, generate_classic_for_tier, generate_killer_sudoku,
+    DifficultyTier, PublicChallenge, PuzzleChallenge, TechniqueHint,
 };
 
 pub const DEFAULT_STANDARD_MINS: u64 = 10;
@@ -624,15 +624,20 @@ impl AppState {
         Ok(())
     }
 
-    pub fn get_hint(&self, target: &str, grid: &[u8]) -> Result<TechniqueHint, String> {
+    pub fn get_hint(
+        &self,
+        target: &str,
+        grid: &[u8],
+        notes: &[u16],
+    ) -> Result<TechniqueHint, String> {
         let ch = match target {
             "access_classic" => &self.data.access_classic,
             "access_stretch" => &self.data.access_stretch,
             "access_killer" => &self.data.access_killer,
-            "disable" | "remove_site" => &self.data.disable_challenge,
+            "disable" | "remove_site" | "update_allowances" => &self.data.disable_challenge,
             _ => return Err("Unknown puzzle target.".to_string()),
         };
-        Ok(compute_technique_hint(ch, grid))
+        Ok(compute_technique_hint_with_notes(ch, grid, notes))
     }
 
     pub fn add_site(&mut self, raw: &str) -> Result<String, String> {
@@ -893,7 +898,7 @@ mod tests {
 
         // Hint engine works on empty/partial board
         let hint = st
-            .get_hint("access_classic", &st.data.access_classic.puzzle)
+            .get_hint("access_classic", &st.data.access_classic.puzzle, &[])
             .unwrap();
         assert!(!hint.technique.is_empty());
         assert!(!hint.message.is_empty());

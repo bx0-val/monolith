@@ -51,6 +51,8 @@ struct DraftRequest {
 struct HintRequest {
     target: String,
     grid: Vec<u8>,
+    #[serde(default)]
+    notes: Vec<u16>,
 }
 
 #[derive(Serialize)]
@@ -160,7 +162,7 @@ fn handle_stream<S: Read + Write>(
                 Ok(payload) => {
                     let res = {
                         let st = state.lock().unwrap();
-                        st.get_hint(&payload.target, &payload.grid)
+                        st.get_hint(&payload.target, &payload.grid, &payload.notes)
                     };
                     match res {
                         Ok(hint) => {
@@ -1328,6 +1330,8 @@ mod tests {
             "walkthrough",
             "target_cells",
             "context_cells",
+            "eliminate_cells",
+            "eliminate_digits",
             "focus_cages",
             "candidate_combos",
             "is_conflict",
@@ -1337,6 +1341,8 @@ mod tests {
         }
         assert!(obj["target_cells"].is_array());
         assert!(obj["context_cells"].is_array());
+        assert!(obj["eliminate_cells"].is_array());
+        assert!(obj["eliminate_digits"].is_array());
         assert!(obj["focus_cages"].is_array());
         assert!(obj["candidate_combos"].is_array());
         assert!(obj["is_conflict"].is_boolean());
