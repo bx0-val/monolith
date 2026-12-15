@@ -6,7 +6,7 @@
 
 **A system-wide focus tool (battle-tested on Windows; experimental macOS & Linux builds — PRs welcome) that takes over distracting sites with an adaptive Sudoku. No skip.**
 
-Want 10 minutes on Instagram, X, Reddit, YouTube, or any distracting site you add? Solve a puzzle at your current rank. Want 20 minutes? Beat a **Stretch** puzzle one tier above you to rank up. Want 30 minutes? Solve a 0-clue **Killer Sudoku**. Stuck? Click **Hint** to learn the exact human technique you're missing—never a raw answer dump. Unused minutes bank automatically when you close the tab or click **Pause & bank**, so your effort is never wasted in the background.
+Want 10 minutes on Instagram, X, Reddit, YouTube, or any distracting site you add? Solve a puzzle at your current rank (Classic scales gradually from Tier I Foundations up to Tier III Sharp). Want 20 minutes? Beat a **Stretch** puzzle one tier above you—reaching Tier IV Diabolical—for double rank progress. Want 30 minutes? Solve a 0-clue **Killer Sudoku**. Stuck? Click **Hint** to learn the exact human technique you're missing—never a raw answer dump. Unused minutes bank automatically when you close the tab or click **Pause & bank**, so your effort is never wasted in the background.
 
 ---
 
@@ -66,7 +66,7 @@ Monolith compiles to a single native Rust executable (`~1.2 MB`) and enforces sy
 
 1. **Full Browser Tab Takeover:** Blocked domains resolve to loopback (`127.0.0.1` / `::1`) and load Monolith directly over HTTPS (`:443`) with zero certificate warnings. Solving the puzzle lifts the block and reloads the tab straight into the real site for 10, 20, or 30 minutes depending on the mode you solved.
 2. **Adaptive Puzzle Engine & Hint Coach:**
-   - **Adaptive 4-Tier Rank:** Scales across 4 logic-graded tiers (from approachable up to Diabolical). Solve at your current rank for **10 min**, or beat a **Stretch** puzzle one tier up for **20 min** and a rank-up.
+   - **Adaptive Rank:** Classic climbs gradually across Tiers I–III (Foundations → Focused → Sharp) so it never ambushes you with Diabolical traps. Solve at your current rank for **10 min**, or beat a **Stretch** puzzle one tier up (reaching Tier IV Diabolical) for **20 min** and faster rank progress.
    - **Killer Sudoku:** Contiguous sum cages (no repeated digits per cage) verified for uniqueness, targeting 0–4 given clues, worth **30 min** of access.
    - **Hint Coach:** Teaches the exact human solving technique for the next step (never a raw answer dump).
    - **Server-side verification:** Solutions are never sent to the browser.

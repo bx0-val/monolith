@@ -489,12 +489,13 @@ fn handle_stream<S: Read + Write>(
                         Ok(SolveOutcome::UnlockedAccess(mins, ranked_up)) => {
                             let no_ca = tls::is_no_ca_mode(is_service);
                             let report = blocker::apply_unlock_for_mode(!no_ca);
-                            {
+                            let skill_label = {
                                 let mut st = state.lock().unwrap();
                                 st.update_enforcement(report);
-                            }
+                                st.to_public().skill_label
+                            };
                             let msg = if ranked_up {
-                                format!("Rank up! Unlocked for {} minutes.", mins)
+                                format!("Ranked up to {}! Unlocked for {} minutes.", skill_label, mins)
                             } else {
                                 format!("Unlocked for {} minutes.", mins)
                             };

@@ -232,6 +232,32 @@
     gap: 18px;
   }
 
+  .board-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .puzzle-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .puzzle-tier {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .puzzle-rank {
+    color: var(--muted);
+    text-align: right;
+  }
+
   .board-frame {
     width: 100%;
     aspect-ratio: 1 / 1;
@@ -876,8 +902,14 @@
 
   <!-- Puzzle View -->
   <div class="puzzle-view" id="puzzleView">
-    <div class="board-frame">
-      <div class="grid" id="grid"></div>
+    <div class="board-wrap">
+      <div class="puzzle-meta" id="puzzleMeta">
+        <span class="puzzle-tier" id="puzzleTierLabel"></span>
+        <span class="puzzle-rank" id="puzzleRankProgress"></span>
+      </div>
+      <div class="board-frame">
+        <div class="grid" id="grid"></div>
+      </div>
     </div>
 
     <section class="hint-card" id="hintCard" aria-live="polite">
@@ -1152,6 +1184,7 @@
     document.getElementById('setupView').style.display = isSetup ? 'flex' : 'none';
 
     updateSubmitLabel();
+    syncPuzzleMeta();
 
     setFeedback('', '');
     if (isSites) {
@@ -1816,6 +1849,55 @@
     }
   }
 
+  function tierRoman(t) {
+    return ['', 'I', 'II', 'III', 'IV'][t] || String(t);
+  }
+
+  function syncPuzzleMeta() {
+    const tierEl = document.getElementById('puzzleTierLabel');
+    const rankEl = document.getElementById('puzzleRankProgress');
+    if (!tierEl || !rankEl || !appState) return;
+    const ch = activeChallenge();
+    if (!ch) {
+      tierEl.textContent = '';
+      rankEl.textContent = '';
+      return;
+    }
+
+    const tier = appState.skill_tier || 1;
+    const solves = appState.tier_solves || 0;
+    const threshold = appState.tier_next_threshold || 0;
+
+    if (currentView === 'access_classic') {
+      tierEl.textContent = ch.difficulty_label || appState.skill_label || '';
+      rankEl.textContent = threshold > 0
+        ? `Rank ${tierRoman(tier)} · ${solves}/${threshold} to Tier ${tierRoman(tier + 1)}`
+        : `Rank ${tierRoman(tier)} · Max Classic rank`;
+    } else if (currentView === 'access_stretch') {
+      tierEl.textContent = ch.difficulty_label || 'Tier IV · Diabolical';
+      rankEl.textContent = threshold > 0
+        ? `Stretch (+2) · ${solves}/${threshold} to Tier ${tierRoman(tier + 1)}`
+        : 'Stretch · Above Classic';
+    } else if (currentView === 'access_killer') {
+      tierEl.textContent = ch.clue_count === 0
+        ? 'Killer · 0 clues'
+        : `Killer · ${ch.clue_count} ${ch.clue_count === 1 ? 'clue' : 'clues'}`;
+      rankEl.textContent = 'Sum cages';
+    } else if (currentView === 'remove_site') {
+      tierEl.textContent = ch.difficulty_label || 'Tier IV · Diabolical';
+      rankEl.textContent = pendingRemoveDomain ? `Remove ${pendingRemoveDomain}` : 'Remove site';
+    } else if (currentView === 'update_allowances') {
+      tierEl.textContent = ch.difficulty_label || 'Tier IV · Diabolical';
+      rankEl.textContent = 'Raise allowances';
+    } else if (currentView === 'disable') {
+      tierEl.textContent = ch.difficulty_label || 'Tier IV · Diabolical';
+      rankEl.textContent = 'Final gate';
+    } else {
+      tierEl.textContent = ch.difficulty_label || '';
+      rankEl.textContent = '';
+    }
+  }
+
   function handleStatusAction() {
     if (statusActionMode === 'use_bank') {
       useBankedTime();
@@ -1960,6 +2042,7 @@
       }
       syncStatusBar();
       updateSubmitLabel();
+    syncPuzzleMeta();
 
       // In --no-ca mode on localhost, allow solving challenges directly in the app
       if (!isInterceptedSite && appState.no_ca) {

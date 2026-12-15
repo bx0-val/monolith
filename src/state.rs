@@ -22,6 +22,15 @@ pub const STRETCH_UNLOCK_SECS: u64 = DEFAULT_STRETCH_MINS * 60;
 #[allow(dead_code)]
 pub const KILLER_UNLOCK_SECS: u64 = DEFAULT_KILLER_MINS * 60;
 pub const MAX_BANKED_SECONDS: u64 = 4 * 60 * 60; // 4 hour cap (14,400s)
+pub const MAX_CLASSIC_TIER: u8 = 3; // Classic caps at Tier III · Sharp; Stretch reaches Tier IV · Diabolical
+
+pub fn tier_rank_up_threshold(tier: u8) -> u32 {
+    match tier {
+        1 => 5, // 5 Classic solves (or mix with Stretch +2) for Tier I -> Tier II
+        2 => 8, // 8 Classic solves (or 4 Stretch solves) for Tier II -> Tier III
+        _ => 0, // Tier III is max Classic rank
+    }
+}
 
 const MAX_SINGLE_TICK_DRAIN_SECS: u64 = 15;
 const PERIODIC_SAVE_SECS: u64 = 10;
@@ -198,6 +207,8 @@ pub struct PublicStateResponse {
     pub no_ca: bool,
     pub skill_tier: u8,
     pub skill_label: String,
+    pub tier_solves: u32,
+    pub tier_next_threshold: u32,
     pub wfp_active: bool,
     pub wfp_filter_count: usize,
     pub hosts_active: bool,
@@ -291,6 +302,31 @@ impl AppState {
             data.reward_standard_mins = DEFAULT_STANDARD_MINS;
             data.reward_stretch_mins = DEFAULT_STRETCH_MINS;
             data.reward_killer_mins = DEFAULT_KILLER_MINS;
+        }
+        if data.skill_tier == 0 {
+            data.skill_tier = 1;
+        } else if data.skill_tier > MAX_CLASSIC_TIER {
+            data.skill_tier = MAX_CLASSIC_TIER;
+            data.tier_solves = 0;
+        } else if data.skill_tier == MAX_CLASSIC_TIER {
+            data.tier_solves = 0;
+        }
+        if data.access_classic.difficulty_label.contains("EXTREME")
+            || data.access_classic.difficulty_label.contains("DIABOLICAL")
+            || data.access_classic.difficulty_label.contains("Tier IV")
+        {
+            data.drafts.remove(&data.access_classic.id);
+            data.access_classic =
+                generate_classic_for_tier(DifficultyTier::from_u8(data.skill_tier));
+        }
+        let diabolical_label = DifficultyTier::Tier4Diabolical.name();
+        for ch in [&mut data.access_stretch, &mut data.disable_challenge] {
+            if matches!(
+                ch.difficulty_label.as_str(),
+                "EXTREME · TIER V" | "DIABOLICAL · TIER IV" | "HARD · TIER III"
+            ) {
+                ch.difficulty_label = diabolical_label.to_string();
+            }
         }
     }
 
@@ -656,15 +692,17 @@ impl AppState {
         DifficultyTier::from_u8(self.data.skill_tier)
     }
 
-    fn maybe_rank_up(&mut self, solved_stretch: bool) -> bool {
-        if self.data.skill_tier >= 4 {
+    fn maybe_rank_up(&mut self, points: u32) -> bool {
+        if self.data.skill_tier >= MAX_CLASSIC_TIER || points == 0 {
             return false;
         }
-        self.data.tier_solves += 1;
-        // Promote immediately on a Stretch solve, or after 2 solves at Tier I (Rank Setter), or 3 solves at Tier II/III
-        let threshold = if self.data.skill_tier == 1 { 2 } else { 3 };
-        if solved_stretch || self.data.tier_solves >= threshold {
-            self.data.skill_tier = (self.data.skill_tier + 1).min(4);
+        let threshold = tier_rank_up_threshold(self.data.skill_tier);
+        if threshold == 0 {
+            return false;
+        }
+        self.data.tier_solves = self.data.tier_solves.saturating_add(points);
+        if self.data.tier_solves >= threshold {
+            self.data.skill_tier = (self.data.skill_tier + 1).min(MAX_CLASSIC_TIER);
             self.data.tier_solves = 0;
             true
         } else {
@@ -722,7 +760,7 @@ impl AppState {
             "access_classic" => {
                 if self.data.access_classic.verify_solution(grid) {
                     self.data.puzzles_solved += 1;
-                    let ranked_up = self.maybe_rank_up(false);
+                    let ranked_up = self.maybe_rank_up(1);
                     let tier = self.current_tier();
                     self.data.access_classic = generate_classic_for_tier(tier);
                     if ranked_up {
@@ -739,7 +777,7 @@ impl AppState {
             "access_stretch" => {
                 if self.data.access_stretch.verify_solution(grid) {
                     self.data.puzzles_solved += 1;
-                    let ranked_up = self.maybe_rank_up(true);
+                    let ranked_up = self.maybe_rank_up(2);
                     let tier = self.current_tier();
                     self.data.access_stretch = generate_classic_for_tier(tier.next());
                     if ranked_up {
@@ -756,7 +794,7 @@ impl AppState {
             "access_killer" => {
                 if self.data.access_killer.verify_solution(grid) {
                     self.data.puzzles_solved += 1;
-                    let ranked_up = self.maybe_rank_up(true);
+                    let ranked_up = false;
                     self.data.access_killer = generate_killer_sudoku();
                     let mins = self.data.reward_killer_mins;
                     self.earn_time(mins * 60);
@@ -833,6 +871,7 @@ impl AppState {
                 .last_expired_at
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(180));
         let tier = self.current_tier();
+        let tier_next_threshold = tier_rank_up_threshold(tier.as_u8());
         PublicStateResponse {
             locked: !session_active,
             session_active,
@@ -844,6 +883,8 @@ impl AppState {
             no_ca: crate::tls::is_no_ca_mode(self.is_service),
             skill_tier: tier.as_u8(),
             skill_label: tier.name().to_string(),
+            tier_solves: self.data.tier_solves,
+            tier_next_threshold,
             wfp_active: self.enforcement.wfp_active,
             wfp_filter_count: self.enforcement.wfp_filter_count,
             hosts_active: self.enforcement.hosts_active,
@@ -903,16 +944,18 @@ mod tests {
         assert!(!hint.technique.is_empty());
         assert!(!hint.message.is_empty());
 
-        // 1. Solve Standard (Tier I) -> earns & unlocks 10 minutes
+        // 1. Solve Standard (Tier I, 1/5) -> earns & unlocks 10 minutes
         let classic_sol = st.data.access_classic.solution.clone();
         let res = st.submit_solution("access_classic", &classic_sol, None, None);
         assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(10, false))));
+        assert_eq!(st.data.skill_tier, 1);
+        assert_eq!(st.data.tier_solves, 1);
         assert!(st.is_session_active());
         assert!(!st.locked_flag.load(Ordering::Acquire));
         assert!(st.remaining_seconds() >= STANDARD_UNLOCK_SECS - 2);
         assert!(st.remaining_seconds() <= STANDARD_UNLOCK_SECS);
 
-        // 2. Pause & Bank + Solve Stretch (Tier II) -> stacks +20 minutes AND promotes to Tier 2!
+        // 2. Pause & Bank + Solve Stretch twice (+2 each -> 3/5, then 5/5) -> promotes to Tier 2!
         let banked_after_pause = st.pause_and_bank();
         assert!(!st.is_session_active());
         assert!(st.locked_flag.load(Ordering::Acquire));
@@ -920,15 +963,24 @@ mod tests {
 
         let stretch_sol = st.data.access_stretch.solution.clone();
         let res = st.submit_solution("access_stretch", &stretch_sol, None, None);
+        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(20, false))));
+        assert_eq!(st.data.skill_tier, 1);
+        assert_eq!(st.data.tier_solves, 3);
+
+        let _ = st.pause_and_bank();
+        let stretch_sol2 = st.data.access_stretch.solution.clone();
+        let res = st.submit_solution("access_stretch", &stretch_sol2, None, None);
         assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(20, true))));
         assert_eq!(st.data.skill_tier, 2);
-        assert!(st.remaining_seconds() >= banked_after_pause + STRETCH_UNLOCK_SECS - 2);
+        assert_eq!(st.data.tier_solves, 0);
+        assert!(st.remaining_seconds() >= banked_after_pause + (2 * STRETCH_UNLOCK_SECS) - 4);
 
-        // 3. Pause & Bank + Solve Killer -> stacks +30 minutes
+        // 3. Pause & Bank + Solve Killer -> stacks +30 minutes, does not change Classic rank
         let banked_after_stretch = st.pause_and_bank();
         let killer_sol = st.data.access_killer.solution.clone();
         let res = st.submit_solution("access_killer", &killer_sol, None, None);
-        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(30, true))));
+        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(30, false))));
+        assert_eq!(st.data.skill_tier, 2);
         assert!(st.remaining_seconds() >= banked_after_stretch + KILLER_UNLOCK_SECS - 2);
 
         // 4. Add & Remove site
@@ -1194,6 +1246,97 @@ mod tests {
         assert!(st.is_session_active());
         assert_eq!(st.data.banked_seconds, 480);
         assert!(!st.locked_flag.load(Ordering::Acquire));
+
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn test_adaptive_rank_slower_climb_cap_and_migration() {
+        let (mut st, tmp) = make_test_state("rank-cap");
+        assert_eq!(st.to_public().tier_next_threshold, 5);
+
+        // Tier I -> Tier II requires 5 Classic solves
+        for expected in 1..=4 {
+            let sol = st.data.access_classic.solution.clone();
+            let res = st.submit_solution("access_classic", &sol, None, None);
+            assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(10, false))));
+            assert_eq!(st.data.skill_tier, 1);
+            assert_eq!(st.data.tier_solves, expected);
+        }
+        // Killer adds 0 progress to Classic rank
+        let ksol = st.data.access_killer.solution.clone();
+        assert!(matches!(
+            st.submit_solution("access_killer", &ksol, None, None),
+            Ok(SolveOutcome::UnlockedAccess(30, false))
+        ));
+        assert_eq!(st.data.skill_tier, 1);
+        assert_eq!(st.data.tier_solves, 4);
+
+        // 5th Classic solve promotes to Tier II
+        let sol5 = st.data.access_classic.solution.clone();
+        assert!(matches!(
+            st.submit_solution("access_classic", &sol5, None, None),
+            Ok(SolveOutcome::UnlockedAccess(10, true))
+        ));
+        assert_eq!(st.data.skill_tier, 2);
+        assert_eq!(st.data.tier_solves, 0);
+        assert_eq!(st.to_public().tier_next_threshold, 8);
+
+        // Tier II -> Tier III requires 4 Stretch solves (8 points)
+        for step in 1..=3 {
+            let ssol = st.data.access_stretch.solution.clone();
+            assert!(matches!(
+                st.submit_solution("access_stretch", &ssol, None, None),
+                Ok(SolveOutcome::UnlockedAccess(20, false))
+            ));
+            assert_eq!(st.data.skill_tier, 2);
+            assert_eq!(st.data.tier_solves, step * 2);
+        }
+        let ssol4 = st.data.access_stretch.solution.clone();
+        assert!(matches!(
+            st.submit_solution("access_stretch", &ssol4, None, None),
+            Ok(SolveOutcome::UnlockedAccess(20, true))
+        ));
+        assert_eq!(st.data.skill_tier, 3);
+        assert_eq!(st.data.tier_solves, 0);
+        assert_eq!(st.to_public().tier_next_threshold, 0);
+        assert_eq!(st.data.access_classic.difficulty_label, "Tier III · Sharp");
+        assert_eq!(
+            st.data.access_stretch.difficulty_label,
+            "Tier IV · Diabolical"
+        );
+
+        // Further Classic or Stretch solves never raise skill_tier above 3
+        let csol = st.data.access_classic.solution.clone();
+        assert!(matches!(
+            st.submit_solution("access_classic", &csol, None, None),
+            Ok(SolveOutcome::UnlockedAccess(10, false))
+        ));
+        let ssol_cap = st.data.access_stretch.solution.clone();
+        assert!(matches!(
+            st.submit_solution("access_stretch", &ssol_cap, None, None),
+            Ok(SolveOutcome::UnlockedAccess(20, false))
+        ));
+        assert_eq!(st.data.skill_tier, 3);
+
+        // Legacy Tier 4 state migrates cleanly down to Tier 3 while keeping banked_seconds and puzzles_solved
+        let mut legacy = AppState::fresh_state();
+        legacy.skill_tier = 4;
+        legacy.tier_solves = 2;
+        legacy.banked_seconds = 1234;
+        legacy.puzzles_solved = 9;
+        legacy.access_classic.difficulty_label = "EXTREME · TIER V".to_string();
+        legacy.access_stretch.difficulty_label = "EXTREME · TIER V".to_string();
+        AppState::migrate_persisted_state(&mut legacy, now_unix());
+        assert_eq!(legacy.skill_tier, 3);
+        assert_eq!(legacy.tier_solves, 0);
+        assert_eq!(legacy.banked_seconds, 1234);
+        assert_eq!(legacy.puzzles_solved, 9);
+        assert_eq!(legacy.access_classic.difficulty_label, "Tier III · Sharp");
+        assert_eq!(
+            legacy.access_stretch.difficulty_label,
+            "Tier IV · Diabolical"
+        );
 
         let _ = fs::remove_file(tmp);
     }

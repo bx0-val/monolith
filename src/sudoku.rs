@@ -629,7 +629,12 @@ pub fn generate_classic_for_tier(tier: DifficultyTier) -> PuzzleChallenge {
         }
 
         let (achieved_tier, score) = classify_classic_tier(&puzzle);
-        let diff = (achieved_tier as i32 - target_rank as i32).abs();
+        // Never let a harder tier (e.g. Tier IV Diabolical) leak into a lower Classic tier.
+        let diff = if achieved_tier > target_rank {
+            100 + (achieved_tier as i32 - target_rank as i32)
+        } else {
+            target_rank as i32 - achieved_tier as i32
+        };
 
         let challenge = PuzzleChallenge {
             id: random_id(),
@@ -3202,13 +3207,7 @@ pub fn generate_diabolical_classic(extra_brutal: bool) -> PuzzleChallenge {
         };
         let total_score = (score + clue_bonus).min(999);
 
-        let label = if total_score >= 820 {
-            "EXTREME · TIER V"
-        } else if total_score >= 650 {
-            "DIABOLICAL · TIER IV"
-        } else {
-            "HARD · TIER III"
-        };
+        let label = DifficultyTier::Tier4Diabolical.name();
 
         let challenge = PuzzleChallenge {
             id: random_id(),
@@ -4236,5 +4235,28 @@ mod tests {
         assert!(h_err.is_conflict);
         assert_eq!(h_err.target_cells, vec![54]);
         assert_no_jargon(&h_err);
+    }
+
+    #[test]
+    fn test_generate_classic_for_tier_never_exceeds_target_tier() {
+        for tier in [
+            DifficultyTier::Tier1Foundations,
+            DifficultyTier::Tier2Focused,
+            DifficultyTier::Tier3Sharp,
+        ] {
+            let ch = generate_classic_for_tier(tier);
+            let arr: [u8; 81] = ch.puzzle.clone().try_into().unwrap();
+            let (achieved_tier, _) = classify_classic_tier(&arr);
+            assert!(
+                achieved_tier <= tier.as_u8(),
+                "generated tier {} exceeded target {:?}",
+                achieved_tier,
+                tier
+            );
+            assert_eq!(ch.difficulty_label, tier.name());
+        }
+
+        let diabolical = generate_classic_for_tier(DifficultyTier::Tier4Diabolical);
+        assert_eq!(diabolical.difficulty_label, "Tier IV · Diabolical");
     }
 }
