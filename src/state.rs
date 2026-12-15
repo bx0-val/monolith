@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -23,6 +23,7 @@ pub const STRETCH_UNLOCK_SECS: u64 = DEFAULT_STRETCH_MINS * 60;
 pub const KILLER_UNLOCK_SECS: u64 = DEFAULT_KILLER_MINS * 60;
 pub const MAX_BANKED_SECONDS: u64 = 4 * 60 * 60; // 4 hour cap (14,400s)
 pub const MAX_CLASSIC_TIER: u8 = 3; // Classic caps at Tier III · Sharp; Stretch reaches Tier IV · Diabolical
+pub const CURRENT_RANK_VERSION: u8 = 2;
 
 pub fn tier_rank_up_threshold(tier: u8) -> u32 {
     match tier {
@@ -30,6 +31,44 @@ pub fn tier_rank_up_threshold(tier: u8) -> u32 {
         2 => 8, // 8 Classic solves (or 4 Stretch solves) for Tier II -> Tier III
         _ => 0, // Tier III is max Classic rank
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RankChange {
+    Unchanged,
+    Promoted,
+    Demoted,
+}
+
+/// Compute rank progress delta for a solved Classic or Stretch puzzle.
+/// - Classic: clean (0 hints) = +1; with hints = -1 per distinct hint (capped at -3).
+/// - Stretch: clean (0 hints) = +2; 1 hint = 0 (neutral); 2 hints = -1; 3+ hints = -2.
+pub fn rank_delta_for_solve(is_stretch: bool, hints_used: u32) -> i32 {
+    if is_stretch {
+        match hints_used {
+            0 => 2,
+            1 => 0,
+            2 => -1,
+            _ => -2,
+        }
+    } else if hints_used == 0 {
+        1
+    } else {
+        -(hints_used.min(3) as i32)
+    }
+}
+
+fn hint_board_fingerprint(grid: &[u8], notes: &[u16]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &v in grid {
+        h ^= v as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    for &n in notes {
+        h ^= n as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
 }
 
 const MAX_SINGLE_TICK_DRAIN_SECS: u64 = 15;
@@ -109,6 +148,10 @@ pub struct PersistedState {
     pub skill_tier: u8,
     #[serde(default)]
     pub tier_solves: u32,
+    #[serde(default)]
+    pub rank_version: u8,
+    #[serde(default)]
+    pub puzzle_hints: HashMap<String, u32>,
     pub access_classic: PuzzleChallenge,
     #[serde(default = "default_stretch")]
     pub access_stretch: PuzzleChallenge,
@@ -193,6 +236,7 @@ pub struct AppState {
     pub locked_flag: Arc<AtomicBool>,
     pub traffic_meter: Arc<TrafficMeter>,
     pub last_expired_at: Option<Instant>,
+    pub seen_hint_fingerprints: HashMap<String, HashSet<u64>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -209,6 +253,8 @@ pub struct PublicStateResponse {
     pub skill_label: String,
     pub tier_solves: u32,
     pub tier_next_threshold: u32,
+    pub classic_hints_used: u32,
+    pub stretch_hints_used: u32,
     pub wfp_active: bool,
     pub wfp_filter_count: usize,
     pub hosts_active: bool,
@@ -229,7 +275,7 @@ pub struct PublicStateResponse {
 }
 
 pub enum SolveOutcome {
-    UnlockedAccess(u64, bool), // (minutes, ranked_up)
+    UnlockedAccess(u64, RankChange), // (minutes, rank_change)
     RemovedSite(String),
     UpdatedAllowances(u64, u64, u64),
     DisabledUtility,
@@ -303,6 +349,25 @@ impl AppState {
             data.reward_stretch_mins = DEFAULT_STRETCH_MINS;
             data.reward_killer_mins = DEFAULT_KILLER_MINS;
         }
+        // One-time recalibration for pre-v0.9.4 saves whose ranks were inflated before
+        // slower climbing, Classic tier capping, and hint penalties existed.
+        if data.rank_version < CURRENT_RANK_VERSION {
+            data.rank_version = CURRENT_RANK_VERSION;
+            data.skill_tier = 1;
+            data.tier_solves = 0;
+            data.puzzle_hints.clear();
+            for old_id in [
+                data.access_classic.id.clone(),
+                data.access_stretch.id.clone(),
+                data.disable_challenge.id.clone(),
+            ] {
+                data.drafts.remove(&old_id);
+            }
+            let tier = DifficultyTier::Tier1Foundations;
+            data.access_classic = generate_classic_for_tier(tier);
+            data.access_stretch = generate_classic_for_tier(tier.next());
+            data.disable_challenge = generate_classic_for_tier(tier.next());
+        }
         if data.skill_tier == 0 {
             data.skill_tier = 1;
         } else if data.skill_tier > MAX_CLASSIC_TIER {
@@ -360,6 +425,7 @@ impl AppState {
             locked_flag: Arc::new(AtomicBool::new(true)),
             traffic_meter: Arc::new(TrafficMeter::default()),
             last_expired_at: None,
+            seen_hint_fingerprints: HashMap::new(),
         };
         st.save();
         st
@@ -378,6 +444,8 @@ impl AppState {
             blocked_sites: default_sites(),
             skill_tier: tier.as_u8(),
             tier_solves: 0,
+            rank_version: CURRENT_RANK_VERSION,
+            puzzle_hints: HashMap::new(),
             access_classic: generate_classic_for_tier(tier),
             access_stretch: generate_classic_for_tier(tier.next()),
             access_killer: generate_killer_sudoku(),
@@ -661,7 +729,7 @@ impl AppState {
     }
 
     pub fn get_hint(
-        &self,
+        &mut self,
         target: &str,
         grid: &[u8],
         notes: &[u16],
@@ -673,7 +741,33 @@ impl AppState {
             "disable" | "remove_site" | "update_allowances" => &self.data.disable_challenge,
             _ => return Err("Unknown puzzle target.".to_string()),
         };
-        Ok(compute_technique_hint_with_notes(ch, grid, notes))
+        let ch_id = ch.id.clone();
+        let is_ranked = matches!(target, "access_classic" | "access_stretch");
+        let hint = compute_technique_hint_with_notes(ch, grid, notes);
+        if is_ranked && hint.technique != "Complete" {
+            let fp = hint_board_fingerprint(grid, notes);
+            if self
+                .seen_hint_fingerprints
+                .entry(ch_id.clone())
+                .or_default()
+                .insert(fp)
+            {
+                *self.data.puzzle_hints.entry(ch_id).or_insert(0) += 1;
+                let classic_id = self.data.access_classic.id.clone();
+                let stretch_id = self.data.access_stretch.id.clone();
+                self.data
+                    .puzzle_hints
+                    .retain(|k, _| k == &classic_id || k == &stretch_id);
+                self.save();
+            }
+        }
+        Ok(hint)
+    }
+
+    fn clear_puzzle_tracking(&mut self, id: &str) {
+        self.data.puzzle_hints.remove(id);
+        self.seen_hint_fingerprints.remove(id);
+        self.data.drafts.remove(id);
     }
 
     pub fn add_site(&mut self, raw: &str) -> Result<String, String> {
@@ -692,21 +786,48 @@ impl AppState {
         DifficultyTier::from_u8(self.data.skill_tier)
     }
 
-    fn maybe_rank_up(&mut self, points: u32) -> bool {
-        if self.data.skill_tier >= MAX_CLASSIC_TIER || points == 0 {
-            return false;
+    fn apply_rank_delta(&mut self, delta: i32) -> RankChange {
+        if delta == 0 {
+            return RankChange::Unchanged;
         }
-        let threshold = tier_rank_up_threshold(self.data.skill_tier);
-        if threshold == 0 {
-            return false;
+        if delta > 0 {
+            if self.data.skill_tier >= MAX_CLASSIC_TIER {
+                self.data.tier_solves = 0;
+                return RankChange::Unchanged;
+            }
+            let threshold = tier_rank_up_threshold(self.data.skill_tier);
+            if threshold == 0 {
+                return RankChange::Unchanged;
+            }
+            self.data.tier_solves = self.data.tier_solves.saturating_add(delta as u32);
+            if self.data.tier_solves >= threshold {
+                self.data.skill_tier = (self.data.skill_tier + 1).min(MAX_CLASSIC_TIER);
+                self.data.tier_solves = 0;
+                return RankChange::Promoted;
+            }
+            return RankChange::Unchanged;
         }
-        self.data.tier_solves = self.data.tier_solves.saturating_add(points);
-        if self.data.tier_solves >= threshold {
-            self.data.skill_tier = (self.data.skill_tier + 1).min(MAX_CLASSIC_TIER);
-            self.data.tier_solves = 0;
-            true
+
+        // Negative delta: hints lowered rank progress (and can demote a tier)
+        let drop = delta.unsigned_abs();
+        if self.data.skill_tier >= MAX_CLASSIC_TIER {
+            self.data.skill_tier = MAX_CLASSIC_TIER - 1;
+            let prev_threshold = tier_rank_up_threshold(self.data.skill_tier);
+            self.data.tier_solves = prev_threshold.saturating_sub(1 + drop);
+            return RankChange::Demoted;
+        }
+        if self.data.tier_solves >= drop {
+            self.data.tier_solves -= drop;
+            RankChange::Unchanged
+        } else if self.data.skill_tier > 1 {
+            let overflow = drop - self.data.tier_solves;
+            self.data.skill_tier -= 1;
+            let prev_threshold = tier_rank_up_threshold(self.data.skill_tier);
+            self.data.tier_solves = prev_threshold.saturating_sub(1 + overflow);
+            RankChange::Demoted
         } else {
-            false
+            self.data.tier_solves = 0;
+            RankChange::Unchanged
         }
     }
 
@@ -760,16 +881,24 @@ impl AppState {
             "access_classic" => {
                 if self.data.access_classic.verify_solution(grid) {
                     self.data.puzzles_solved += 1;
-                    let ranked_up = self.maybe_rank_up(1);
+                    let old_id = self.data.access_classic.id.clone();
+                    let hints_used = self.data.puzzle_hints.remove(&old_id).unwrap_or(0);
+                    self.clear_puzzle_tracking(&old_id);
+                    let delta = rank_delta_for_solve(false, hints_used);
+                    let rank_change = self.apply_rank_delta(delta);
                     let tier = self.current_tier();
                     self.data.access_classic = generate_classic_for_tier(tier);
-                    if ranked_up {
+                    if rank_change != RankChange::Unchanged {
+                        let old_stretch = self.data.access_stretch.id.clone();
+                        let old_disable = self.data.disable_challenge.id.clone();
+                        self.clear_puzzle_tracking(&old_stretch);
+                        self.clear_puzzle_tracking(&old_disable);
                         self.data.access_stretch = generate_classic_for_tier(tier.next());
                         self.data.disable_challenge = generate_classic_for_tier(tier.next());
                     }
                     let mins = self.data.reward_standard_mins;
                     self.earn_time(mins * 60);
-                    Ok(SolveOutcome::UnlockedAccess(mins, ranked_up))
+                    Ok(SolveOutcome::UnlockedAccess(mins, rank_change))
                 } else {
                     Err("Solution is invalid. Check every row, column, and 3×3 box.".to_string())
                 }
@@ -777,16 +906,24 @@ impl AppState {
             "access_stretch" => {
                 if self.data.access_stretch.verify_solution(grid) {
                     self.data.puzzles_solved += 1;
-                    let ranked_up = self.maybe_rank_up(2);
+                    let old_id = self.data.access_stretch.id.clone();
+                    let hints_used = self.data.puzzle_hints.remove(&old_id).unwrap_or(0);
+                    self.clear_puzzle_tracking(&old_id);
+                    let delta = rank_delta_for_solve(true, hints_used);
+                    let rank_change = self.apply_rank_delta(delta);
                     let tier = self.current_tier();
                     self.data.access_stretch = generate_classic_for_tier(tier.next());
-                    if ranked_up {
+                    if rank_change != RankChange::Unchanged {
+                        let old_classic = self.data.access_classic.id.clone();
+                        let old_disable = self.data.disable_challenge.id.clone();
+                        self.clear_puzzle_tracking(&old_classic);
+                        self.clear_puzzle_tracking(&old_disable);
                         self.data.access_classic = generate_classic_for_tier(tier);
                         self.data.disable_challenge = generate_classic_for_tier(tier.next());
                     }
                     let mins = self.data.reward_stretch_mins;
                     self.earn_time(mins * 60);
-                    Ok(SolveOutcome::UnlockedAccess(mins, ranked_up))
+                    Ok(SolveOutcome::UnlockedAccess(mins, rank_change))
                 } else {
                     Err("Solution is invalid. Check every row, column, and 3×3 box.".to_string())
                 }
@@ -794,11 +931,12 @@ impl AppState {
             "access_killer" => {
                 if self.data.access_killer.verify_solution(grid) {
                     self.data.puzzles_solved += 1;
-                    let ranked_up = false;
+                    let old_id = self.data.access_killer.id.clone();
+                    self.clear_puzzle_tracking(&old_id);
                     self.data.access_killer = generate_killer_sudoku();
                     let mins = self.data.reward_killer_mins;
                     self.earn_time(mins * 60);
-                    Ok(SolveOutcome::UnlockedAccess(mins, ranked_up))
+                    Ok(SolveOutcome::UnlockedAccess(mins, RankChange::Unchanged))
                 } else {
                     Err("Solution violates Sudoku or cage sum rules.".to_string())
                 }
@@ -885,6 +1023,18 @@ impl AppState {
             skill_label: tier.name().to_string(),
             tier_solves: self.data.tier_solves,
             tier_next_threshold,
+            classic_hints_used: self
+                .data
+                .puzzle_hints
+                .get(&self.data.access_classic.id)
+                .copied()
+                .unwrap_or(0),
+            stretch_hints_used: self
+                .data
+                .puzzle_hints
+                .get(&self.data.access_stretch.id)
+                .copied()
+                .unwrap_or(0),
             wfp_active: self.enforcement.wfp_active,
             wfp_filter_count: self.enforcement.wfp_filter_count,
             hosts_active: self.enforcement.hosts_active,
@@ -926,6 +1076,7 @@ mod tests {
             locked_flag: Arc::new(AtomicBool::new(true)),
             traffic_meter: Arc::new(TrafficMeter::default()),
             last_expired_at: None,
+            seen_hint_fingerprints: HashMap::new(),
         };
         (st, tmp)
     }
@@ -937,23 +1088,35 @@ mod tests {
         assert_eq!(st.data.skill_tier, 1);
         assert!(st.check_timer_and_lock_state());
 
-        // Hint engine works on empty/partial board
-        let hint = st
-            .get_hint("access_classic", &st.data.access_classic.puzzle, &[])
-            .unwrap();
+        // Hint engine works on empty/partial board (and records 1 hint on access_classic)
+        let classic_puzzle = st.data.access_classic.puzzle.clone();
+        let hint = st.get_hint("access_classic", &classic_puzzle, &[]).unwrap();
         assert!(!hint.technique.is_empty());
         assert!(!hint.message.is_empty());
 
-        // 1. Solve Standard (Tier I, 1/5) -> earns & unlocks 10 minutes
+        // 1. Solve hinted Standard (Tier I) -> penalty -1 floored at 0/5, then clean solve -> 1/5
         let classic_sol = st.data.access_classic.solution.clone();
         let res = st.submit_solution("access_classic", &classic_sol, None, None);
-        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(10, false))));
+        assert!(matches!(
+            res,
+            Ok(SolveOutcome::UnlockedAccess(10, RankChange::Unchanged))
+        ));
+        assert_eq!(st.data.skill_tier, 1);
+        assert_eq!(st.data.tier_solves, 0);
+        let _ = st.pause_and_bank();
+
+        let classic_sol2 = st.data.access_classic.solution.clone();
+        let res = st.submit_solution("access_classic", &classic_sol2, None, None);
+        assert!(matches!(
+            res,
+            Ok(SolveOutcome::UnlockedAccess(10, RankChange::Unchanged))
+        ));
         assert_eq!(st.data.skill_tier, 1);
         assert_eq!(st.data.tier_solves, 1);
         assert!(st.is_session_active());
         assert!(!st.locked_flag.load(Ordering::Acquire));
-        assert!(st.remaining_seconds() >= STANDARD_UNLOCK_SECS - 2);
-        assert!(st.remaining_seconds() <= STANDARD_UNLOCK_SECS);
+        assert!(st.remaining_seconds() >= (2 * STANDARD_UNLOCK_SECS) - 4);
+        assert!(st.remaining_seconds() <= 2 * STANDARD_UNLOCK_SECS);
 
         // 2. Pause & Bank + Solve Stretch twice (+2 each -> 3/5, then 5/5) -> promotes to Tier 2!
         let banked_after_pause = st.pause_and_bank();
@@ -963,14 +1126,20 @@ mod tests {
 
         let stretch_sol = st.data.access_stretch.solution.clone();
         let res = st.submit_solution("access_stretch", &stretch_sol, None, None);
-        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(20, false))));
+        assert!(matches!(
+            res,
+            Ok(SolveOutcome::UnlockedAccess(20, RankChange::Unchanged))
+        ));
         assert_eq!(st.data.skill_tier, 1);
         assert_eq!(st.data.tier_solves, 3);
 
         let _ = st.pause_and_bank();
         let stretch_sol2 = st.data.access_stretch.solution.clone();
         let res = st.submit_solution("access_stretch", &stretch_sol2, None, None);
-        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(20, true))));
+        assert!(matches!(
+            res,
+            Ok(SolveOutcome::UnlockedAccess(20, RankChange::Promoted))
+        ));
         assert_eq!(st.data.skill_tier, 2);
         assert_eq!(st.data.tier_solves, 0);
         assert!(st.remaining_seconds() >= banked_after_pause + (2 * STRETCH_UNLOCK_SECS) - 4);
@@ -979,7 +1148,10 @@ mod tests {
         let banked_after_stretch = st.pause_and_bank();
         let killer_sol = st.data.access_killer.solution.clone();
         let res = st.submit_solution("access_killer", &killer_sol, None, None);
-        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(30, false))));
+        assert!(matches!(
+            res,
+            Ok(SolveOutcome::UnlockedAccess(30, RankChange::Unchanged))
+        ));
         assert_eq!(st.data.skill_tier, 2);
         assert!(st.remaining_seconds() >= banked_after_stretch + KILLER_UNLOCK_SECS - 2);
 
@@ -1017,7 +1189,10 @@ mod tests {
         // Solving classic awards the custom 5 minutes
         let sol = st.data.access_classic.solution.clone();
         let res = st.submit_solution("access_classic", &sol, None, None);
-        assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(5, false))));
+        assert!(matches!(
+            res,
+            Ok(SolveOutcome::UnlockedAccess(5, RankChange::Unchanged))
+        ));
         assert!(st.remaining_seconds() <= 5 * 60 && st.remaining_seconds() >= 5 * 60 - 2);
         let _ = st.pause_and_bank();
 
@@ -1259,7 +1434,10 @@ mod tests {
         for expected in 1..=4 {
             let sol = st.data.access_classic.solution.clone();
             let res = st.submit_solution("access_classic", &sol, None, None);
-            assert!(matches!(res, Ok(SolveOutcome::UnlockedAccess(10, false))));
+            assert!(matches!(
+                res,
+                Ok(SolveOutcome::UnlockedAccess(10, RankChange::Unchanged))
+            ));
             assert_eq!(st.data.skill_tier, 1);
             assert_eq!(st.data.tier_solves, expected);
         }
@@ -1267,7 +1445,7 @@ mod tests {
         let ksol = st.data.access_killer.solution.clone();
         assert!(matches!(
             st.submit_solution("access_killer", &ksol, None, None),
-            Ok(SolveOutcome::UnlockedAccess(30, false))
+            Ok(SolveOutcome::UnlockedAccess(30, RankChange::Unchanged))
         ));
         assert_eq!(st.data.skill_tier, 1);
         assert_eq!(st.data.tier_solves, 4);
@@ -1276,7 +1454,7 @@ mod tests {
         let sol5 = st.data.access_classic.solution.clone();
         assert!(matches!(
             st.submit_solution("access_classic", &sol5, None, None),
-            Ok(SolveOutcome::UnlockedAccess(10, true))
+            Ok(SolveOutcome::UnlockedAccess(10, RankChange::Promoted))
         ));
         assert_eq!(st.data.skill_tier, 2);
         assert_eq!(st.data.tier_solves, 0);
@@ -1287,7 +1465,7 @@ mod tests {
             let ssol = st.data.access_stretch.solution.clone();
             assert!(matches!(
                 st.submit_solution("access_stretch", &ssol, None, None),
-                Ok(SolveOutcome::UnlockedAccess(20, false))
+                Ok(SolveOutcome::UnlockedAccess(20, RankChange::Unchanged))
             ));
             assert_eq!(st.data.skill_tier, 2);
             assert_eq!(st.data.tier_solves, step * 2);
@@ -1295,7 +1473,7 @@ mod tests {
         let ssol4 = st.data.access_stretch.solution.clone();
         assert!(matches!(
             st.submit_solution("access_stretch", &ssol4, None, None),
-            Ok(SolveOutcome::UnlockedAccess(20, true))
+            Ok(SolveOutcome::UnlockedAccess(20, RankChange::Promoted))
         ));
         assert_eq!(st.data.skill_tier, 3);
         assert_eq!(st.data.tier_solves, 0);
@@ -1310,33 +1488,133 @@ mod tests {
         let csol = st.data.access_classic.solution.clone();
         assert!(matches!(
             st.submit_solution("access_classic", &csol, None, None),
-            Ok(SolveOutcome::UnlockedAccess(10, false))
+            Ok(SolveOutcome::UnlockedAccess(10, RankChange::Unchanged))
         ));
         let ssol_cap = st.data.access_stretch.solution.clone();
         assert!(matches!(
             st.submit_solution("access_stretch", &ssol_cap, None, None),
-            Ok(SolveOutcome::UnlockedAccess(20, false))
+            Ok(SolveOutcome::UnlockedAccess(20, RankChange::Unchanged))
         ));
         assert_eq!(st.data.skill_tier, 3);
 
-        // Legacy Tier 4 state migrates cleanly down to Tier 3 while keeping banked_seconds and puzzles_solved
+        // Legacy pre-v0.9.4 state (rank_version == 0) resets once to Tier I (0/5) while preserving banked_seconds, puzzles_solved, and blocked_sites
         let mut legacy = AppState::fresh_state();
-        legacy.skill_tier = 4;
+        legacy.rank_version = 0;
+        legacy.skill_tier = 3;
         legacy.tier_solves = 2;
         legacy.banked_seconds = 1234;
         legacy.puzzles_solved = 9;
+        legacy.blocked_sites = vec!["reddit.com".to_string(), "x.com".to_string()];
         legacy.access_classic.difficulty_label = "EXTREME · TIER V".to_string();
         legacy.access_stretch.difficulty_label = "EXTREME · TIER V".to_string();
         AppState::migrate_persisted_state(&mut legacy, now_unix());
-        assert_eq!(legacy.skill_tier, 3);
+        assert_eq!(legacy.rank_version, CURRENT_RANK_VERSION);
+        assert_eq!(legacy.skill_tier, 1);
         assert_eq!(legacy.tier_solves, 0);
         assert_eq!(legacy.banked_seconds, 1234);
         assert_eq!(legacy.puzzles_solved, 9);
-        assert_eq!(legacy.access_classic.difficulty_label, "Tier III · Sharp");
         assert_eq!(
-            legacy.access_stretch.difficulty_label,
-            "Tier IV · Diabolical"
+            legacy.blocked_sites,
+            vec!["reddit.com".to_string(), "x.com".to_string()]
         );
+        assert_eq!(
+            legacy.access_classic.difficulty_label,
+            "Tier I · Foundations"
+        );
+        assert_eq!(legacy.access_stretch.difficulty_label, "Tier II · Focused");
+
+        // Re-running migrate_persisted_state on a rank_version == 2 save preserves earned rank
+        legacy.skill_tier = 2;
+        legacy.tier_solves = 3;
+        AppState::migrate_persisted_state(&mut legacy, now_unix());
+        assert_eq!(legacy.skill_tier, 2);
+        assert_eq!(legacy.tier_solves, 3);
+
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn test_hints_lower_rank_demote_and_dedupe() {
+        let (mut st, tmp) = make_test_state("hint-demote");
+
+        // Promote to Tier III (Max)
+        st.data.skill_tier = 3;
+        st.data.tier_solves = 0;
+        st.data.access_classic = generate_classic_for_tier(DifficultyTier::Tier3Sharp);
+        st.data.access_stretch = generate_classic_for_tier(DifficultyTier::Tier4Diabolical);
+
+        // Duplicate hint calls on identical (grid, notes) only count once
+        let board = st.data.access_classic.puzzle.clone();
+        let _ = st.get_hint("access_classic", &board, &[]).unwrap();
+        let _ = st.get_hint("access_classic", &board, &[]).unwrap();
+        assert_eq!(st.to_public().classic_hints_used, 1);
+
+        // Calling get_hint on a completely filled valid board ("Complete") does not increment hints
+        let full_sol = st.data.access_classic.solution.clone();
+        let complete_hint = st.get_hint("access_classic", &full_sol, &[]).unwrap();
+        assert_eq!(complete_hint.technique, "Complete");
+        assert_eq!(st.to_public().classic_hints_used, 1);
+
+        // Solving Classic at Tier III with 1 hint demotes to Tier II (6/8) and regenerates Classic/Stretch
+        let res = st.submit_solution("access_classic", &full_sol, None, None);
+        assert!(matches!(
+            res,
+            Ok(SolveOutcome::UnlockedAccess(10, RankChange::Demoted))
+        ));
+        assert_eq!(st.data.skill_tier, 2);
+        assert_eq!(st.data.tier_solves, 6);
+        assert_eq!(st.data.access_classic.difficulty_label, "Tier II · Focused");
+        assert_eq!(st.data.access_stretch.difficulty_label, "Tier III · Sharp");
+        assert_eq!(st.to_public().classic_hints_used, 0);
+
+        // At Tier II (6/8), Stretch with 1 hint is neutral (0 delta -> stays 6/8)
+        let s_board = st.data.access_stretch.puzzle.clone();
+        let _ = st.get_hint("access_stretch", &s_board, &[]).unwrap();
+        assert_eq!(st.to_public().stretch_hints_used, 1);
+        let s_sol = st.data.access_stretch.solution.clone();
+        assert!(matches!(
+            st.submit_solution("access_stretch", &s_sol, None, None),
+            Ok(SolveOutcome::UnlockedAccess(20, RankChange::Unchanged))
+        ));
+        assert_eq!(st.data.skill_tier, 2);
+        assert_eq!(st.data.tier_solves, 6);
+
+        // At Tier II (6/8), Stretch with 2 hints drops progress by -1 -> 5/8
+        let mut s_board2 = st.data.access_stretch.puzzle.clone();
+        let _ = st.get_hint("access_stretch", &s_board2, &[]).unwrap();
+        if let Some(empty_idx) = s_board2.iter().position(|&v| v == 0) {
+            s_board2[empty_idx] = st.data.access_stretch.solution[empty_idx];
+        }
+        let _ = st.get_hint("access_stretch", &s_board2, &[]).unwrap();
+        assert_eq!(st.to_public().stretch_hints_used, 2);
+        let s_sol2 = st.data.access_stretch.solution.clone();
+        assert!(matches!(
+            st.submit_solution("access_stretch", &s_sol2, None, None),
+            Ok(SolveOutcome::UnlockedAccess(20, RankChange::Unchanged))
+        ));
+        assert_eq!(st.data.skill_tier, 2);
+        assert_eq!(st.data.tier_solves, 5);
+
+        // At Tier II (0/8), Classic with 2 hints demotes to Tier I (2/5) and regenerates Classic/Stretch
+        st.data.tier_solves = 0;
+        let mut c_board = st.data.access_classic.puzzle.clone();
+        let _ = st.get_hint("access_classic", &c_board, &[]).unwrap();
+        if let Some(empty_idx) = c_board.iter().position(|&v| v == 0) {
+            c_board[empty_idx] = st.data.access_classic.solution[empty_idx];
+        }
+        let _ = st.get_hint("access_classic", &c_board, &[]).unwrap();
+        let c_sol = st.data.access_classic.solution.clone();
+        assert!(matches!(
+            st.submit_solution("access_classic", &c_sol, None, None),
+            Ok(SolveOutcome::UnlockedAccess(10, RankChange::Demoted))
+        ));
+        assert_eq!(st.data.skill_tier, 1);
+        assert_eq!(st.data.tier_solves, 2);
+        assert_eq!(
+            st.data.access_classic.difficulty_label,
+            "Tier I · Foundations"
+        );
+        assert_eq!(st.data.access_stretch.difficulty_label, "Tier II · Focused");
 
         let _ = fs::remove_file(tmp);
     }

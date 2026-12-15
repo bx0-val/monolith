@@ -1755,6 +1755,7 @@
         setFeedback('', '');
         renderHintCard();
         renderBoard();
+        fetchState();
       }
     } catch {
       setFeedback('Could not compute hint.', 'err');
@@ -1869,15 +1870,31 @@
     const threshold = appState.tier_next_threshold || 0;
 
     if (currentView === 'access_classic') {
-      tierEl.textContent = ch.difficulty_label || appState.skill_label || '';
-      rankEl.textContent = threshold > 0
+      const hints = appState.classic_hints_used || 0;
+      const base = threshold > 0
         ? `Rank ${tierRoman(tier)} · ${solves}/${threshold} to Tier ${tierRoman(tier + 1)}`
         : `Rank ${tierRoman(tier)} · Max Classic rank`;
+      tierEl.textContent = ch.difficulty_label || appState.skill_label || '';
+      rankEl.textContent = hints > 0
+        ? `${base} · ${hints} ${hints === 1 ? 'hint' : 'hints'} (−${Math.min(hints, 3)})`
+        : base;
     } else if (currentView === 'access_stretch') {
+      const hints = appState.stretch_hints_used || 0;
       tierEl.textContent = ch.difficulty_label || 'Tier IV · Diabolical';
-      rankEl.textContent = threshold > 0
-        ? `Stretch (+2) · ${solves}/${threshold} to Tier ${tierRoman(tier + 1)}`
-        : 'Stretch · Above Classic';
+      if (hints === 0) {
+        rankEl.textContent = threshold > 0
+          ? `Stretch (+2) · ${solves}/${threshold} to Tier ${tierRoman(tier + 1)}`
+          : 'Stretch · Above Classic';
+      } else if (hints === 1) {
+        rankEl.textContent = threshold > 0
+          ? `Stretch (0) · ${solves}/${threshold} · 1 hint`
+          : 'Stretch · 1 hint (0)';
+      } else {
+        const pen = hints === 2 ? 1 : 2;
+        rankEl.textContent = threshold > 0
+          ? `Stretch (−${pen}) · ${solves}/${threshold} · ${hints} hints`
+          : `Stretch · ${hints} hints (−${pen})`;
+      }
     } else if (currentView === 'access_killer') {
       tierEl.textContent = ch.clue_count === 0
         ? 'Killer · 0 clues'

@@ -66,7 +66,7 @@ Monolith compiles to a single native Rust executable (`~1.2 MB`) and enforces sy
 
 1. **Full Browser Tab Takeover:** Blocked domains resolve to loopback (`127.0.0.1` / `::1`) and load Monolith directly over HTTPS (`:443`) with zero certificate warnings. Solving the puzzle lifts the block and reloads the tab straight into the real site for 10, 20, or 30 minutes depending on the mode you solved.
 2. **Adaptive Puzzle Engine & Hint Coach:**
-   - **Adaptive Rank:** Classic climbs gradually across Tiers I–III (Foundations → Focused → Sharp) so it never ambushes you with Diabolical traps. Solve at your current rank for **10 min**, or beat a **Stretch** puzzle one tier up (reaching Tier IV Diabolical) for **20 min** and faster rank progress.
+   - **Adaptive Rank:** Classic climbs gradually across Tiers I–III (Foundations → Focused → Sharp) so it never ambushes you with Diabolical traps. Solving cleanly climbs your rank (`+1` on Classic, `+2` on Stretch toward Tier IV Diabolical), while using hints lowers your rank so difficulty adapts down as well as up.
    - **Killer Sudoku:** Contiguous sum cages (no repeated digits per cage) verified for uniqueness, targeting 0–4 given clues, worth **30 min** of access.
    - **Hint Coach:** Teaches the exact human solving technique for the next step (never a raw answer dump).
    - **Server-side verification:** Solutions are never sent to the browser.

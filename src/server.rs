@@ -10,7 +10,7 @@ use std::time::Duration;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 use crate::blocker;
-use crate::state::{AppState, SolveOutcome, TrafficMeter};
+use crate::state::{AppState, RankChange, SolveOutcome, TrafficMeter};
 use crate::tls;
 
 pub const BIND_ADDR: &str = "127.0.0.1:47391";
@@ -161,7 +161,7 @@ fn handle_stream<S: Read + Write>(
             match serde_json::from_str::<HintRequest>(&body_str) {
                 Ok(payload) => {
                     let res = {
-                        let st = state.lock().unwrap();
+                        let mut st = state.lock().unwrap();
                         st.get_hint(&payload.target, &payload.grid, &payload.notes)
                     };
                     match res {
@@ -486,7 +486,7 @@ fn handle_stream<S: Read + Write>(
                                 &resp,
                             );
                         }
-                        Ok(SolveOutcome::UnlockedAccess(mins, ranked_up)) => {
+                        Ok(SolveOutcome::UnlockedAccess(mins, rank_change)) => {
                             let no_ca = tls::is_no_ca_mode(is_service);
                             let report = blocker::apply_unlock_for_mode(!no_ca);
                             let skill_label = {
@@ -494,10 +494,14 @@ fn handle_stream<S: Read + Write>(
                                 st.update_enforcement(report);
                                 st.to_public().skill_label
                             };
-                            let msg = if ranked_up {
-                                format!("Ranked up to {}! Unlocked for {} minutes.", skill_label, mins)
-                            } else {
-                                format!("Unlocked for {} minutes.", mins)
+                            let msg = match rank_change {
+                                RankChange::Promoted => {
+                                    format!("Ranked up to {}! Unlocked for {} minutes.", skill_label, mins)
+                                }
+                                RankChange::Demoted => {
+                                    format!("Rank adjusted to {}. Unlocked for {} minutes.", skill_label, mins)
+                                }
+                                RankChange::Unchanged => format!("Unlocked for {} minutes.", mins),
                             };
                             let resp = serde_json::to_vec(&ApiResponse {
                                 ok: true,
